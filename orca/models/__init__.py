@@ -1,6 +1,7 @@
 """SQLAlchemy models. Importing this module registers every mapper."""
 
 from orca.models.base import Base, TimestampMixin, utcnow
+from orca.models.events import EventSourceStatus, MarketEvent
 from orca.models.market import ChainSnapshot, OptionQuoteRow, UnderlyingDaily
 from orca.models.signals import Signal
 from orca.models.tokens import BrokerToken
@@ -11,6 +12,8 @@ __all__ = [
     "BrokerOrder",
     "BrokerToken",
     "ChainSnapshot",
+    "EventSourceStatus",
+    "MarketEvent",
     "OptionQuoteRow",
     "Signal",
     "TimestampMixin",

@@ -59,6 +59,7 @@ Useful CLI commands:
 | `orca scan --top 10` | rank candidates right now |
 | `orca snapshot` | capture one chain snapshot per underlying (training data) |
 | `orca track` | mark every open trade once, apply exit rules |
+| `orca events --refresh` | pull market events (see below), then list the next 30 days |
 | `orca train --synthetic` | train the model (synthetic bootstrap) |
 | `orca demo` | scan → enter → track → exit on the mock feed |
 | `orca serve` / `orca worker` | web app (with jobs) / jobs only |
@@ -104,15 +105,19 @@ orca/
 │   ├── scanner.py       candidates -> features -> score -> ranked signals
 │   ├── trade_service.py build / enter / exit trades and legs
 │   ├── tracker.py       multi-leg marking, greeks, exit rules, portfolio summary
-│   └── risk.py          pre-trade guardrails (lots, open trades, day loss)
-├── jobs/scheduler.py    APScheduler: snapshot, tracker, scan, daily rollup
+│   ├── risk.py          pre-trade guardrails (lots, open trades, day loss)
+│   └── events.py        daily event pull: due sources, upsert, stale cleanup, queries
+├── events/              market event sources (Fed, RBI, ECB, BoJ, OPEC+, BLS, MoSPI,
+│                        ForexFactory, exchange holidays, Budget) -> EventRecord
+├── jobs/scheduler.py    APScheduler: snapshot, tracker, scan, events, daily rollup
 ├── web/
 │   ├── app.py           FastAPI factory (JSON API under /api, no bundled UI)
 │   └── api/             health, market, signals, trades, model, auth routers
 └── cli.py               typer CLI
 config/
 ├── instruments.yaml     NIFTY + SENSEX: lot size, strike step, exchanges, keys
-└── strategies.yaml      which structures to generate and their parameters
+├── strategies.yaml      which structures to generate and their parameters
+└── events.yaml          event source switches + hand-kept schedules (RBI, MoSPI, Budget, OPEC+)
 ```
 
 ---
@@ -163,6 +168,34 @@ so the P&L curve and the ML outcome labels both come from the same source.
 `orca train --synthetic` exists so the whole path is exercisable on day one. Models trained that way
 are tagged `synthetic: true` and shown as such in the UI — **do not trade off them**. Collect a few
 weeks of real snapshots, then `orca train`, and check the hold-out AUC beats the heuristic baseline.
+
+### Market events
+
+`jobs.events_job` runs once a day (`ORCA_EVENTS_REFRESH_TIME`, 07:30 IST) and again
+~30 s after the scheduler starts. Each source re-fetches only on its own cadence:
+
+| Source | How | Cadence |
+| --- | --- | --- |
+| Fed (FOMC), ECB, BoJ | scrape the official calendar pages | weekly |
+| BLS (US jobs, CPI, PPI) | iCal feed | weekly |
+| OPEC+ | "next meeting will be held on ..." in the latest press release | daily |
+| ForexFactory | weekly JSON feed, high impact only - a cross-check | daily |
+| Exchange holidays | Upstox `/v2/market/holidays` (NSE blocks cloud IPs) | weekly |
+| RBI MPC, MoSPI (CPI / IIP / GDP), Union Budget, OPEC+ ministerials | `config/events.yaml` | every run |
+
+Each event is stored with the **IST date the Indian market reacts on** (a 2 pm ET FOMC
+decision on Dec 9 is a Dec 10 event) and a `reaction` of `intraday` or `next_open` -
+the overnight gap risk for positions held over. After a good pull, future rows a
+source no longer lists are removed (a moved meeting), past rows are kept. A scraper
+that parses nothing is recorded as a failure and leaves the last good schedule in
+place, so a changed page layout shows up on the Events page instead of silently
+emptying it.
+
+Known limits: www.bls.gov and opec.org's press-release listing refuse automated
+clients from some networks - the status says so, ForexFactory still carries the US
+releases, and OPEC falls back to the release URLs in `config/events.yaml` (add the
+newest after each meeting). MoSPI's calendar is a PDF that changes name, so its dates
+are hand-kept. NSE corporate actions are not pulled.
 
 ---
 
@@ -324,6 +357,9 @@ GET  /api/trades/{id}/history           MTM time series
 GET  /api/portfolio                     aggregate open risk
 POST /api/portfolio/track               tracker tick for every open trade
 GET  /api/model  POST /api/model/train  model info / retrain
+GET  /api/events?start=&end=            stored market events (IST dates, filters)
+GET  /api/events/sources                each source's cadence and last pull
+POST /api/events/refresh?source=        pull now (all sources, or the ones named)
 ```
 
 Interactive docs at `/docs`.

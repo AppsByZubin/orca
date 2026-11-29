@@ -2,6 +2,7 @@
 
 from orca.jobs.scheduler import (
     build_scheduler,
+    events_job,
     is_market_open,
     scan_job,
     snapshot_job,
@@ -12,6 +13,7 @@ from orca.jobs.scheduler import (
 
 __all__ = [
     "build_scheduler",
+    "events_job",
     "is_market_open",
     "scan_job",
     "snapshot_job",

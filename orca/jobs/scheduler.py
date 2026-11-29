@@ -1,4 +1,5 @@
-"""Background jobs: snapshot capture, position tracking, periodic scan.
+"""Background jobs: snapshot capture, position tracking, periodic scan, and
+the daily market-event pull.
 
 Runs inside the web process via APScheduler (`ORCA_SCHEDULER_ENABLED=true`),
 or standalone with `orca worker`. Every job is market-hours gated and wrapped
@@ -7,7 +8,7 @@ so one failure never kills the schedule.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -71,6 +72,20 @@ def token_check_job() -> None:
         log.exception("token re-check failed")
 
 
+def events_job() -> None:
+    """Pull market events (central banks, data releases, OPEC+, holidays).
+
+    Runs once a day; each source re-fetches only when its own cadence is due,
+    so the Fed page is read weekly and the OPEC releases daily.
+    """
+    from orca.services.events import refresh_events
+
+    try:
+        refresh_events()
+    except Exception:  # noqa: BLE001
+        log.exception("market events pull failed")
+
+
 def build_scheduler() -> BackgroundScheduler:
     settings = get_settings()
     tz = get_universe().market.timezone
@@ -106,6 +121,20 @@ def build_scheduler() -> BackgroundScheduler:
             seconds=settings.token_check_interval_sec,
             id="token-check",
             name="re-verify broker tokens",
+        )
+    if settings.events_enabled:
+        at = time.fromisoformat(settings.events_refresh_time)
+        scheduler.add_job(
+            events_job,
+            "cron",
+            hour=at.hour,
+            minute=at.minute,
+            id="events",
+            name="pull market events",
+            # Also once shortly after start, so a fresh install (or a worker
+            # that was down at the scheduled time) is not empty until tomorrow.
+            # Only due sources are fetched, so restarts cost nothing.
+            next_run_time=datetime.now(get_universe().market.tz) + timedelta(seconds=30),
         )
     scheduler.add_job(daily_rollup_job, "cron", hour=16, minute=0, id="rollup", name="daily rollup")
     return scheduler

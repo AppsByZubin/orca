@@ -297,3 +297,42 @@ class HealthOut(BaseModel):
     trading_enabled: bool
     model: ModelInfoOut
     universe: list[str]
+
+
+# --- market events ------------------------------------------------------------
+class MarketEventOut(BaseModel):
+    id: int
+    source: str
+    source_label: str
+    category: str  # central_bank | economic_data | oil | market | fiscal
+    region: str  # IN | US | EU | JP | CN | GLOBAL
+    title: str
+    event_date: date  # IST date the Indian market reacts on
+    event_time: datetime | None = None  # None = time not published (all day)
+    span_start: date | None = None  # multi-day meetings, publisher's dates
+    span_end: date | None = None
+    impact: str  # high | medium | low
+    tentative: bool = False
+    is_decision: bool | None = None
+    # "intraday" (during NSE hours) | "next_open" (overnight gap) | None (time unknown)
+    reaction: str | None = None
+    details: str | None = None
+    url: str | None = None
+    meta: dict = Field(default_factory=dict)
+    updated_at: datetime | None = None
+
+
+class EventSourceOut(BaseModel):
+    source: str
+    label: str
+    category: str
+    cadence: str  # daily | weekly | monthly | config
+    url: str | None = None
+    enabled: bool
+    last_attempt_at: datetime | None = None
+    last_success_at: datetime | None = None
+    ok: bool | None = None  # None = never pulled
+    message: str | None = None
+    fetched: int = 0  # records in the last good pull
+    upcoming: int = 0  # stored events from today on
+    next_due_at: datetime | None = None  # None = every run (config) or never pulled

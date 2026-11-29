@@ -8,6 +8,7 @@ orca chain NIFTY             print the nearest-expiry chain around ATM
 orca scan                    rank option-selling candidates now
 orca snapshot                capture one chain snapshot per underlying
 orca track                   mark every open trade once
+orca events --refresh        pull market events, then list the next 30 days
 orca train --synthetic       train the scoring model
 """
 
@@ -185,6 +186,49 @@ def track() -> None:
                 typer.echo(f"    [{alert['level']}] {alert['message']}")
         summary = portfolio_summary(session)
     typer.echo(f"open={summary['open_trades']} mtm={summary['open_mtm']:,.0f}")
+
+
+@app.command()
+def events(
+    days: int = typer.Option(30, help="how many days ahead to list"),
+    refresh: bool = typer.Option(False, "--refresh", help="pull the due sources first"),
+    force: bool = typer.Option(False, "--force", help="with --refresh: pull every source"),
+    source: list[str] = typer.Option(None, help="with --refresh: only these sources"),
+) -> None:
+    """List upcoming market events (central banks, data releases, OPEC+, holidays)."""
+    from datetime import timedelta
+
+    from orca.services import events as svc
+
+    _init_db()
+    if refresh or force:
+        for st in svc.refresh_events(force=force, only=source or None):
+            if not st["enabled"]:
+                continue
+            mark = {True: "ok ", False: "ERR", None: "-  "}[st["ok"]]
+            typer.echo(f"{mark} {st['source']:<16} {st['message'] or 'never pulled'}")
+        typer.echo("")
+    start = svc.today_ist()
+    with session_scope() as session:
+        rows = svc.list_events(session, start, start + timedelta(days=days))
+        for e in rows:
+            out = svc.event_out(e)
+            when = (
+                out["event_time"].astimezone(svc.IST).strftime("%H:%M")
+                if out["event_time"]
+                else "all day"
+            )
+            flags = []
+            if e.tentative:
+                flags.append("tentative")
+            if out["reaction"] == "next_open":
+                flags.append("overnight")
+            typer.echo(
+                f"{e.event_date:%a %d %b}  {when:>7}  {e.impact:<6} {e.region:<6} {e.title}"
+                + (f"  [{', '.join(flags)}]" if flags else "")
+            )
+    if not rows:
+        typer.echo("no events stored yet - run `orca events --refresh`")
 
 
 @app.command("parquet-schema")

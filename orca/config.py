@@ -75,6 +75,10 @@ class Settings(BaseSettings):
     tracker_interval_sec: int = Field(default=15, alias="ORCA_TRACKER_INTERVAL_SEC")
     # How often the worker re-verifies the saved Zerodha token with Kite (0 = off).
     token_check_interval_sec: int = Field(default=900, alias="ORCA_TOKEN_CHECK_INTERVAL_SEC")
+    # Daily market-event pull (config/events.yaml). The time is IST; each
+    # source still only re-fetches when its own cadence says it is due.
+    events_enabled: bool = Field(default=True, alias="ORCA_EVENTS_ENABLED")
+    events_refresh_time: str = Field(default="07:30", alias="ORCA_EVENTS_REFRESH_TIME")
 
     # --- ml ---
     model_dir: Path = Field(default=DATA_DIR / "models", alias="ORCA_MODEL_DIR")
@@ -186,6 +190,12 @@ def get_universe() -> Universe:
 @functools.lru_cache(maxsize=1)
 def get_strategy_config() -> StrategyConfig:
     return StrategyConfig.model_validate(_load_yaml(CONFIG_DIR / "strategies.yaml"))
+
+
+def get_events_config() -> dict:
+    """config/events.yaml. Deliberately uncached: the events job re-reads it
+    on every run so hand-edited schedules apply without a restart."""
+    return _load_yaml(CONFIG_DIR / "events.yaml", required=False)
 
 
 def reload_config() -> None:
