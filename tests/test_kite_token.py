@@ -72,8 +72,11 @@ def test_accepted_but_segment_missing(fake) -> None:
 def test_token_exception_is_rejection(fake) -> None:
     fake(
         status=403,
-        body={"status": "error", "message": "Incorrect `api_key` or `access_token`.",
-              "error_type": "TokenException"},
+        body={
+            "status": "error",
+            "message": "Incorrect `api_key` or `access_token`.",
+            "error_type": "TokenException",
+        },
     )
     check = KiteAuth.verify_token("abc123", api_key="key1")
     assert check.ok is False and "Incorrect" in check.detail
