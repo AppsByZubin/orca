@@ -19,6 +19,7 @@ data/*.db-journal
 data/models/*.joblib
 data/models/*.json
 data/snapshots/
+data/kite_instruments.json
 logs/
 *.log
 

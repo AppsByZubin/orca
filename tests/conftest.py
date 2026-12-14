@@ -29,15 +29,17 @@ def _settings_env():
 
 
 @pytest.fixture(autouse=True)
-def _no_kite_download(monkeypatch):
-    """Keep the suite off the network: Kite's instrument dump is "unavailable"
-    unless a test installs its own (see tests/test_kite_instruments.py)."""
+def _no_kite_download(monkeypatch, tmp_path):
+    """Keep the suite off the network and out of data/: Kite's instrument dump
+    is "unavailable" and the JSON store lives in a temp dir, unless a test
+    installs its own (see tests/test_kite_instruments.py)."""
     from orca import symbols
 
     def offline(exchange: str) -> str:
         raise symbols.httpx.ConnectError(f"tests do not download kite {exchange}")
 
     monkeypatch.setattr(symbols.instruments, "_fetch", offline)
+    monkeypatch.setattr(symbols.instruments, "_cache_path", tmp_path / "kite_instruments.json")
     symbols.instruments.clear()
     yield
     symbols.instruments.clear()
