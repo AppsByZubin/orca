@@ -180,3 +180,35 @@ def test_errors_surface_as_feed_errors(monkeypatch) -> None:
 )
 def test_iv_units(raw, expected) -> None:
     assert _iv_decimal(raw) == (pytest.approx(expected) if expected else None)
+
+
+def test_chain_carries_kite_identifiers_from_the_dump(feed, monkeypatch) -> None:
+    from orca import symbols
+
+    e = EXPIRY.isoformat()
+    rows = [
+        f'{tok},1,NIFTYX{int(k)}{kind},"NIFTY",0,{e},{k},0.05,65,{kind},NFO-OPT,NFO'
+        for tok, (k, kind) in enumerate(
+            [(26050, "CE"), (26050, "PE"), (26100, "CE"), (26100, "PE"), (26150, "CE")], 100
+        )
+    ]
+    header = (
+        "instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,"
+        "tick_size,lot_size,instrument_type,segment,exchange"
+    )
+    monkeypatch.setattr(symbols.instruments, "_fetch", lambda ex: "\n".join([header, *rows]))
+
+    chain = feed.get_option_chain(u("NIFTY"), EXPIRY)
+    by = {(o.strike, o.option_type.value): o for o in chain.options}
+    assert by[(26100.0, "PE")].tradingsymbol == "NIFTYX26100PE"
+    assert by[(26100.0, "PE")].kite_instrument_token == 103
+    assert by[(26100.0, "PE")].instrument_key == "NSE_FO|26100.0PE"  # Upstox key untouched
+    # Not in Kite's dump: formatted guess, no token.
+    missing = by[(26150.0, "PE")]
+    assert missing.kite_instrument_token is None and missing.tradingsymbol.startswith("NIFTY")
+
+
+def test_chain_without_kite_dump_still_works(feed) -> None:
+    chain = feed.get_option_chain(u("NIFTY"), EXPIRY)  # conftest: dump unavailable
+    assert len(chain.options) == 6
+    assert all(o.kite_instrument_token is None and o.tradingsymbol for o in chain.options)

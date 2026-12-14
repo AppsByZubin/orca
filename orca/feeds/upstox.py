@@ -32,6 +32,7 @@ from orca.config import Underlying, get_settings
 from orca.domain import ChainSnapshot, OptionQuote, OptionType, Quote
 from orca.feeds.base import FeedError, MarketDataProvider
 from orca.logging_setup import get_logger
+from orca.symbols import instruments
 
 log = get_logger(__name__)
 
@@ -213,6 +214,15 @@ class UpstoxProvider(MarketDataProvider):
         spot = float(data[0].get("underlying_spot_price") or 0) or self.get_spot(underlying)
         t = year_fraction(expiry)
         options: list[OptionQuote] = []
+        # Orders go to Zerodha, so take each contract's Kite identifiers from
+        # Kite's own instrument dump rather than formatting them.
+        kite = instruments.for_expiry(underlying, expiry)
+        if not kite:
+            log.warning(
+                "no kite contracts for %s %s; tradingsymbols are formatted guesses",
+                underlying.symbol,
+                expiry,
+            )
 
         for row in data:
             strike = float(row.get("strike_price") or 0)
@@ -221,9 +231,12 @@ class UpstoxProvider(MarketDataProvider):
                 ("put_options", OptionType.PE),
             ):
                 node = row.get(field) or {}
-                options.append(
-                    self._parse_leg(underlying, expiry, strike, option_type, node, spot, t)
-                )
+                quote = self._parse_leg(underlying, expiry, strike, option_type, node, spot, t)
+                contract = kite.get((strike, option_type))
+                if contract:
+                    quote.tradingsymbol = contract.tradingsymbol
+                    quote.kite_instrument_token = contract.instrument_token
+                options.append(quote)
 
         return ChainSnapshot(
             underlying=underlying.symbol,

@@ -67,6 +67,7 @@ class OptionQuoteOut(BaseModel):
     vega: float | None = None
     instrument_key: str = ""
     tradingsymbol: str = ""
+    kite_instrument_token: int | None = None
 
 
 class ChainOut(BaseModel):

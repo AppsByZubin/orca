@@ -73,6 +73,7 @@ def chain_to_out(chain: ChainSnapshot) -> ChainOut:
                 vega=o.vega,
                 instrument_key=o.instrument_key,
                 tradingsymbol=o.tradingsymbol,
+                kite_instrument_token=o.kite_instrument_token,
             )
             for o in sorted(chain.options, key=lambda q: (q.strike, q.option_type.value))
         ],

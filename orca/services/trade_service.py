@@ -17,7 +17,7 @@ from orca.domain import Candidate, LegSpec, LegStatus, OptionType, Side, TradeSt
 from orca.execution import OrderGateway, OrderRequest, get_gateway
 from orca.logging_setup import get_logger
 from orca.models import BrokerOrder, Trade, TradeLeg
-from orca.symbols import kite_tradingsymbol
+from orca.symbols import resolve_tradingsymbol
 
 log = get_logger(__name__)
 
@@ -68,7 +68,7 @@ class TradeService:
                 TradeLeg(
                     instrument_key=leg.instrument_key,
                     tradingsymbol=leg.tradingsymbol
-                    or kite_tradingsymbol(underlying, leg.expiry, leg.strike, leg.option_type),
+                    or resolve_tradingsymbol(underlying, leg.expiry, leg.strike, leg.option_type),
                     exchange=underlying.option_exchange,
                     strike=leg.strike,
                     option_type=leg.option_type.value,
@@ -120,7 +120,9 @@ class TradeService:
                 TradeLeg(
                     instrument_key=spec.get("instrument_key", ""),
                     tradingsymbol=spec.get("tradingsymbol")
-                    or kite_tradingsymbol(underlying, expiry, float(spec["strike"]), option_type),
+                    or resolve_tradingsymbol(
+                        underlying, expiry, float(spec["strike"]), option_type
+                    ),
                     exchange=underlying.option_exchange,
                     strike=float(spec["strike"]),
                     option_type=option_type.value,

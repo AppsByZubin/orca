@@ -28,6 +28,21 @@ def _settings_env():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _no_kite_download(monkeypatch):
+    """Keep the suite off the network: Kite's instrument dump is "unavailable"
+    unless a test installs its own (see tests/test_kite_instruments.py)."""
+    from orca import symbols
+
+    def offline(exchange: str) -> str:
+        raise symbols.httpx.ConnectError(f"tests do not download kite {exchange}")
+
+    monkeypatch.setattr(symbols.instruments, "_fetch", offline)
+    symbols.instruments.clear()
+    yield
+    symbols.instruments.clear()
+
+
 @pytest.fixture
 def session():
     from sqlalchemy import create_engine

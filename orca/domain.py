@@ -80,6 +80,7 @@ class OptionQuote:
     option_type: OptionType
     instrument_key: str = ""  # feed-side id (Upstox)
     tradingsymbol: str = ""  # execution-side id (Kite)
+    kite_instrument_token: int | None = None  # Kite's numeric key, from its dump
     ltp: float = 0.0
     bid: float | None = None
     ask: float | None = None
