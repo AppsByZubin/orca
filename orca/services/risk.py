@@ -9,7 +9,9 @@ from sqlalchemy.orm import Session
 
 from orca.config import get_settings
 from orca.domain import Candidate, TradeStatus
+from orca.execution import get_gateway
 from orca.models import Trade
+from orca.services import accounts
 
 
 def open_trade_count(session: Session) -> int:
@@ -24,15 +26,17 @@ def open_trade_count(session: Session) -> int:
     )
 
 
-def realized_pnl_today(session: Session) -> float:
-    start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    trades = session.scalars(select(Trade).where(Trade.created_at >= start)).all()
-    return sum(t.realized_pnl + t.unrealized_pnl - t.charges for t in trades)
+def day_pnl(session: Session, account_id: int | None = None) -> float:
+    """Today's P&L for the account (default: the current gateway's), read from
+    daily_ledger: realized today - charges today + open unrealized."""
+    if account_id is None:
+        account_id = accounts.account_for_gateway(session, get_gateway()).id
+    return accounts.day_mtm(session, account_id)
 
 
-def day_loss_breached(session: Session) -> tuple[bool, float]:
+def day_loss_breached(session: Session, account_id: int | None = None) -> tuple[bool, float]:
     settings = get_settings()
-    pnl = realized_pnl_today(session)
+    pnl = day_pnl(session, account_id)
     return (pnl <= -abs(settings.max_day_loss), pnl)
 
 
@@ -48,9 +52,14 @@ def check_candidate(session: Session, candidate: Candidate, lots: int) -> list[s
     if open_trade_count(session) >= settings.max_open_trades:
         problems.append(f"already at ORCA_MAX_OPEN_TRADES={settings.max_open_trades}")
 
-    breached, pnl = day_loss_breached(session)
+    account = accounts.account_for_gateway(session, get_gateway())
+    breached, pnl = day_loss_breached(session, account.id)
     if breached:
         problems.append(f"day loss limit hit (P&L {pnl:,.0f})")
+
+    control = accounts.entry_block(session, candidate.underlying, candidate.strategy_id, account.id)
+    if control is not None:
+        problems.append(accounts.describe_block(control))
 
     if candidate.max_loss is None and candidate.margin_estimate is None:
         problems.append("undefined risk and no margin estimate")

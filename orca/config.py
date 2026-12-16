@@ -71,7 +71,7 @@ class Settings(BaseSettings):
 
     # --- scheduler ---
     scheduler_enabled: bool = Field(default=True, alias="ORCA_SCHEDULER_ENABLED")
-    snapshot_interval_sec: int = Field(default=60, alias="ORCA_SNAPSHOT_INTERVAL_SEC")
+    snapshot_interval_sec: int = Field(default=240, alias="ORCA_SNAPSHOT_INTERVAL_SEC")
     tracker_interval_sec: int = Field(default=15, alias="ORCA_TRACKER_INTERVAL_SEC")
     # How often the worker re-verifies the saved Zerodha token with Kite (0 = off).
     token_check_interval_sec: int = Field(default=900, alias="ORCA_TOKEN_CHECK_INTERVAL_SEC")

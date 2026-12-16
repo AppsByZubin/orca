@@ -76,8 +76,10 @@ orca/
 ├── domain.py            core types: OptionQuote, ChainSnapshot, LegSpec, Candidate
 ├── symbols.py           Upstox instrument_key  <->  Kite tradingsymbol
 ├── db.py                SQLAlchemy engine/session (SQLite by default)
-├── models/              tables: chain_snapshots, option_quotes, underlying_daily,
-│                                signals, trades, trade_legs, broker_orders, trade_snapshots
+├── models/              tables: instruments, chain_snapshots, option_quotes, underlying_daily,
+│                                signals, accounts, daily_ledger, trades, trade_legs,
+│                                broker_orders, order_fills, trade_snapshots, trade_events,
+│                                runtime_controls, job_runs, broker_tokens, market_events
 ├── feeds/               MARKET DATA IN
 │   ├── base.py          MarketDataProvider interface
 │   ├── upstox.py        Upstox v2 adapter + daily-token login helper

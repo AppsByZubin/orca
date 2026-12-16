@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from uuid import uuid4
 
 from orca.domain import OrderStatus
 
@@ -21,7 +22,9 @@ class OrderRequest:
     validity: str = "DAY"
     tag: str = "orca"
     instrument_key: str = ""  # feed-side id, used by the paper gateway to price fills
-    purpose: str = "ENTRY"  # ENTRY | EXIT | ADJUST
+    purpose: str = "ENTRY"  # ENTRY | EXIT | SL | ADJUST
+    # Ours, fixed before sending, so a retried request is recognisably the same order.
+    client_order_id: str = field(default_factory=lambda: uuid4().hex)
 
 
 @dataclass

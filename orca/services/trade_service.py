@@ -2,6 +2,8 @@
 
 A Trade owns its legs. Entry and exit always go through the configured
 OrderGateway, so the paper and live paths are identical except for the gateway.
+Every trade books to the gateway's account; entries, exits and their charges
+land in that account's daily ledger and in the trade's event log.
 """
 
 from __future__ import annotations
@@ -13,13 +15,29 @@ from sqlalchemy.orm import Session
 
 from orca.analytics.charges import leg_charges
 from orca.config import get_settings, get_universe
-from orca.domain import Candidate, LegSpec, LegStatus, OptionType, Side, TradeStatus
-from orca.execution import OrderGateway, OrderRequest, get_gateway
+from orca.domain import (
+    Candidate,
+    ExitReason,
+    LegSpec,
+    LegStatus,
+    OptionType,
+    OrderPurpose,
+    Side,
+    TradeEventKind,
+    TradeStatus,
+)
+from orca.execution import OrderGateway, OrderRequest, OrderResult, get_gateway
 from orca.logging_setup import get_logger
-from orca.models import BrokerOrder, Trade, TradeLeg
+from orca.models import BrokerOrder, OrderFill, Trade, TradeLeg
+from orca.services import accounts
+from orca.services.instruments import instrument_ids
 from orca.symbols import resolve_tradingsymbol
 
 log = get_logger(__name__)
+
+
+class EntryBlocked(RuntimeError):
+    """A runtime control (kill switch / order block) forbids this entry."""
 
 
 class TradeService:
@@ -85,6 +103,7 @@ class TradeService:
         trade.stop_loss_amount = expected_credit * settings.default_stop_multiple
         trade.target_amount = expected_credit * settings.default_target_pct
 
+        self._link(session, trade)
         session.add(trade)
         session.flush()
         log.info("draft trade %s created: %s", trade.id, candidate.describe())
@@ -133,13 +152,27 @@ class TradeService:
                     status=LegStatus.PENDING.value,
                 )
             )
+        self._link(session, trade)
         session.add(trade)
         session.flush()
         return trade
 
     # -- entry -----------------------------------------------------------
     def enter(self, session: Session, trade: Trade, order_type: str = "MARKET") -> Trade:
-        """Send the entry basket and record the fills."""
+        """Send the entry basket and record the fills.
+
+        Raises EntryBlocked when a runtime control forbids new orders."""
+        control = accounts.entry_block(
+            session, trade.underlying, trade.strategy_id, trade.account_id
+        )
+        if control is not None:
+            reason = accounts.describe_block(control)
+            trade.log_event(
+                TradeEventKind.ALERT, f"entry refused - {reason}", level="bad", code="blocked"
+            )
+            session.flush()
+            raise EntryBlocked(reason)
+
         requests = [
             OrderRequest(
                 tradingsymbol=leg.tradingsymbol,
@@ -150,7 +183,7 @@ class TradeService:
                 product="NRML",
                 instrument_key=leg.instrument_key,
                 tag=f"orca-{trade.id}",
-                purpose="ENTRY",
+                purpose=OrderPurpose.ENTRY.value,
             )
             for leg in trade.legs
             if leg.status == LegStatus.PENDING.value
@@ -171,25 +204,7 @@ class TradeService:
             leg = by_symbol.get(request.tradingsymbol)
             if leg is None:
                 continue
-            session.add(
-                BrokerOrder(
-                    trade_id=trade.id,
-                    leg_id=leg.id,
-                    gateway=self.gateway.name,
-                    broker_order_id=result.order_id,
-                    tradingsymbol=request.tradingsymbol,
-                    exchange=request.exchange,
-                    transaction_type=request.transaction_type,
-                    order_type=request.order_type,
-                    quantity=request.quantity,
-                    price=result.average_price,
-                    filled_quantity=result.filled_quantity,
-                    average_price=result.average_price,
-                    status=result.status.value,
-                    message=result.message,
-                    purpose="ENTRY",
-                )
-            )
+            self._record_order(session, trade, leg, request, result)
             if result.ok and result.average_price:
                 leg.entry_price = result.average_price
                 leg.status = LegStatus.OPEN.value
@@ -209,9 +224,23 @@ class TradeService:
             trade.status = TradeStatus.OPEN.value
         elif open_legs:
             trade.status = TradeStatus.OPEN.value
-            self._alert(trade, "warn", "partial_fill", f"{len(rejected)} leg(s) rejected")
+            trade.log_event(
+                TradeEventKind.ALERT,
+                f"{len(rejected)} leg(s) rejected",
+                level="warn",
+                code="partial_fill",
+            )
         else:
             trade.status = TradeStatus.REJECTED.value
+            trade.log_event(TradeEventKind.ALERT, "all legs rejected", level="bad", code="rejected")
+        if open_legs:
+            trade.log_event(
+                TradeEventKind.ENTERED,
+                f"entered {len(open_legs)} leg(s), credit {trade.entry_credit:,.0f}",
+                code="entered",
+                credit=trade.entry_credit,
+            )
+        accounts.record_entry(session, trade, trade.charges)
 
         settings = get_settings()
         if trade.entry_credit:
@@ -233,35 +262,20 @@ class TradeService:
         if leg.status != LegStatus.OPEN.value:
             return leg
         opposite = "BUY" if leg.side == Side.SELL.value else "SELL"
-        result = self.gateway.place_order(
-            OrderRequest(
-                tradingsymbol=leg.tradingsymbol,
-                exchange=leg.exchange,
-                transaction_type=opposite,
-                quantity=leg.quantity,
-                order_type="MARKET",
-                product="NRML",
-                instrument_key=leg.instrument_key,
-                tag=f"orca-{leg.trade_id}",
-                purpose="EXIT",
-            )
+        request = OrderRequest(
+            tradingsymbol=leg.tradingsymbol,
+            exchange=leg.exchange,
+            transaction_type=opposite,
+            quantity=leg.quantity,
+            order_type="MARKET",
+            product="NRML",
+            instrument_key=leg.instrument_key,
+            tag=f"orca-{leg.trade_id}",
+            purpose=OrderPurpose.EXIT.value,
         )
-        session.add(
-            BrokerOrder(
-                trade_id=leg.trade_id,
-                leg_id=leg.id,
-                gateway=self.gateway.name,
-                broker_order_id=result.order_id,
-                tradingsymbol=leg.tradingsymbol,
-                exchange=leg.exchange,
-                transaction_type=opposite,
-                quantity=leg.quantity,
-                average_price=result.average_price,
-                filled_quantity=result.filled_quantity,
-                status=result.status.value,
-                message=f"{reason}: {result.message}",
-                purpose="EXIT",
-            )
+        result = self.gateway.place_order(request)
+        self._record_order(
+            session, leg.trade, leg, request, result, message=f"{reason}: {result.message}"
         )
         if result.ok and result.average_price is not None:
             leg.exit_price = result.average_price
@@ -271,15 +285,21 @@ class TradeService:
                 (leg.exit_price - (leg.entry_price or 0.0)) * leg.sign * leg.quantity, 2
             )
             leg.unrealized_pnl = 0.0
+            exit_charges = leg_charges(
+                leg.exit_price,
+                leg.quantity,
+                Side.BUY if leg.side == Side.SELL.value else Side.SELL,
+            ).total
             if leg.trade is not None:
-                leg.trade.charges = round(
-                    leg.trade.charges
-                    + leg_charges(
-                        leg.exit_price,
-                        leg.quantity,
-                        Side.BUY if leg.side == Side.SELL.value else Side.SELL,
-                    ).total,
-                    2,
+                leg.trade.charges = round(leg.trade.charges + exit_charges, 2)
+                accounts.record_leg_exit(session, leg.trade, leg.realized_pnl, exit_charges)
+                leg.trade.log_event(
+                    TradeEventKind.LEG_EXITED,
+                    f"{leg.label()} closed @ {leg.exit_price:,.2f} ({reason}), "
+                    f"P&L {leg.realized_pnl:,.0f}",
+                    code="leg_exited",
+                    leg=leg,
+                    reason=reason,
                 )
         session.flush()
         return leg
@@ -292,32 +312,93 @@ class TradeService:
         for leg in legs:
             self.exit_leg(session, leg, reason)
 
-        trade.realized_pnl = round(sum(leg.realized_pnl for leg in trade.legs), 2)
         trade.unrealized_pnl = 0.0
-        trade.exit_ts = datetime.now(UTC)
-        trade.status = (
-            TradeStatus.CLOSED.value
-            if not trade.open_legs
-            else TradeStatus.OPEN.value  # something failed to close - stays open
-        )
-        self._alert(trade, "info", "closed", f"closed ({reason}) P&L {trade.total_pnl:,.0f}")
+        if not self.finish_if_flat(session, trade, reason):
+            trade.status = TradeStatus.OPEN.value  # something failed to close - stays open
+            trade.log_event(
+                TradeEventKind.ALERT,
+                f"exit ({reason}) left {len(trade.open_legs)} leg(s) open",
+                level="bad",
+                code="exit_incomplete",
+            )
         session.flush()
-        log.info("trade %s closed (%s) P&L %.2f", trade.id, reason, trade.total_pnl)
+        log.info("trade %s exit (%s) P&L %.2f", trade.id, reason, trade.total_pnl)
         return trade
 
-    # -- helpers ---------------------------------------------------------
-    @staticmethod
-    def _alert(trade: Trade, level: str, code: str, message: str) -> None:
-        alerts = list(trade.alerts or [])
-        alerts.append(
-            {
-                "level": level,
-                "code": code,
-                "message": message,
-                "ts": datetime.now(UTC).isoformat(),
-            }
+    def finish_if_flat(self, session: Session, trade: Trade, reason: str = "manual") -> bool:
+        """Close the trade once no leg is open. Returns True if it is (now) closed."""
+        trade.realized_pnl = round(sum(leg.realized_pnl for leg in trade.legs), 2)
+        if trade.open_legs:
+            return False
+        if trade.status == TradeStatus.CLOSED.value:
+            return True
+        exit_reason = ExitReason.from_text(reason)
+        trade.status = TradeStatus.CLOSED.value
+        trade.exit_ts = datetime.now(UTC)
+        trade.exit_reason = exit_reason.value
+        kind = TradeEventKind.KILLED if exit_reason is ExitReason.KILL else TradeEventKind.EXITED
+        trade.log_event(
+            kind,
+            f"closed ({reason}) P&L {trade.total_pnl:,.0f}",
+            code="closed",
+            reason=reason,
+            pnl=round(trade.total_pnl, 2),
         )
-        trade.alerts = alerts[-25:]
+        accounts.record_close(session, trade)
+        session.flush()
+        return True
+
+    # -- helpers ---------------------------------------------------------
+    def _link(self, session: Session, trade: Trade) -> None:
+        """Book the trade to the gateway's account and tie legs to instruments."""
+        trade.account_id = accounts.account_for_gateway(session, self.gateway).id
+        ids = instrument_ids(session, [leg.instrument_key for leg in trade.legs])
+        for leg in trade.legs:
+            leg.instrument_id = ids.get(leg.instrument_key)
+
+    def _record_order(
+        self,
+        session: Session,
+        trade: Trade | None,
+        leg: TradeLeg,
+        request: OrderRequest,
+        result: OrderResult,
+        message: str | None = None,
+    ) -> BrokerOrder:
+        order = BrokerOrder(
+            trade_id=trade.id if trade is not None else leg.trade_id,
+            leg_id=leg.id,
+            gateway=self.gateway.name,
+            client_order_id=request.client_order_id,
+            broker_order_id=result.order_id,
+            exchange_order_id=(result.raw or {}).get("exchange_order_id"),
+            tag=request.tag,
+            tradingsymbol=request.tradingsymbol,
+            exchange=request.exchange,
+            transaction_type=request.transaction_type,
+            product=request.product,
+            order_type=request.order_type,
+            quantity=request.quantity,
+            price=request.price if request.price is not None else result.average_price,
+            trigger_price=request.trigger_price,
+            filled_quantity=result.filled_quantity,
+            average_price=result.average_price,
+            status=result.status.value,
+            message=message if message is not None else result.message,
+            purpose=request.purpose,
+        )
+        if result.filled_quantity and result.average_price is not None:
+            # Gateways report fills in aggregate today; one row per reported fill.
+            order.fills.append(
+                OrderFill(
+                    fill_id=(result.raw or {}).get("trade_id") or result.order_id,
+                    qty=result.filled_quantity,
+                    price=result.average_price,
+                    ts=datetime.now(UTC),
+                )
+            )
+        session.add(order)
+        return order
 
 
 def candidate_from_signal(signal) -> Candidate:  # noqa: ANN001 - models.Signal

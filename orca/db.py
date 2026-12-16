@@ -88,7 +88,10 @@ def db_session() -> Iterator[Session]:
 def init_db() -> None:
     """Create tables. Swap for Alembic migrations once the schema settles."""
     from orca import models  # noqa: F401  (import registers the mappers)
+    from orca.migrations import upgrade
     from orca.models.base import Base
 
-    Base.metadata.create_all(bind=get_engine())
+    engine = get_engine()
+    Base.metadata.create_all(bind=engine)
+    upgrade(engine)
     log.info("schema ready (%d tables)", len(Base.metadata.tables))

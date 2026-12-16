@@ -4,11 +4,16 @@ the daily market-event pull.
 Runs inside the web process via APScheduler (`ORCA_SCHEDULER_ENABLED=true`),
 or standalone with `orca worker`. Every job is market-hours gated and wrapped
 so one failure never kills the schedule.
+
+Each run that did work (or failed) is written to `job_runs`; a job returns
+SKIPPED when it had nothing to do, so idle ticks are not recorded.
 """
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+import functools
+from collections.abc import Callable
+from datetime import UTC, date, datetime, time, timedelta
 
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -21,6 +26,46 @@ from orca.services.tracker import Tracker
 
 log = get_logger(__name__)
 
+SKIPPED = False  # a job's return value meaning "nothing to do, don't record"
+JOB_RUN_RETENTION_DAYS = 14
+
+
+def recorded(job_id: str, fn: Callable[[], object]) -> Callable[[], None]:
+    """Run a job, log any failure, and keep a job_runs row unless it skipped."""
+
+    @functools.wraps(fn)
+    def run() -> None:
+        started = datetime.now(UTC)
+        try:
+            outcome = fn()
+        except Exception as exc:  # noqa: BLE001 - one failure never kills the schedule
+            log.exception("job %s failed", job_id)
+            _save_run(job_id, started, ok=False, message=f"{type(exc).__name__}: {exc}"[:2000])
+            return
+        if outcome is SKIPPED:
+            return
+        _save_run(job_id, started, ok=True, message=outcome if isinstance(outcome, str) else None)
+
+    return run
+
+
+def _save_run(job_id: str, started: datetime, ok: bool, message: str | None) -> None:
+    from orca.models import JobRun
+
+    try:
+        with session_scope() as session:
+            session.add(
+                JobRun(
+                    job_id=job_id,
+                    started_at=started,
+                    finished_at=datetime.now(UTC),
+                    ok=ok,
+                    message=message,
+                )
+            )
+    except Exception:  # noqa: BLE001 - bookkeeping must not break the job loop
+        log.exception("could not record run of job %s", job_id)
+
 
 def is_market_open(now: datetime | None = None) -> bool:
     market = get_universe().market
@@ -32,44 +77,64 @@ def is_market_open(now: datetime | None = None) -> bool:
     return market.open <= now.time() <= market.close
 
 
-def snapshot_job() -> None:
+def snapshot_job() -> str | bool:
     """Capture chains - this is how the ML training set gets built."""
     if not is_market_open():
-        return
+        return SKIPPED
     with session_scope() as session:
         rows = MarketDataService().capture_all(session)
         log.debug("captured %d chain snapshot(s)", len(rows))
+    return f"{len(rows)} snapshot(s)"
 
 
-def tracker_job() -> None:
+def tracker_job() -> str | bool:
     """Mark open multi-leg positions and fire exit rules."""
     with session_scope() as session:
         results = Tracker().track_all(session)
     for r in results:
         if r.action != "hold":
             log.info("trade %s -> %s (P&L %.0f)", r.trade_id, r.action, r.mtm)
+    if not results:
+        return SKIPPED
+    actions = [f"{r.trade_id}:{r.action}" for r in results if r.action != "hold"]
+    return f"{len(results)} trade(s) marked" + (f"; {', '.join(actions)}" if actions else "")
 
 
-def scan_job() -> None:
+def scan_job() -> str | bool:
     """Refresh the ranked candidate list."""
     if not is_market_open():
-        return
+        return SKIPPED
     with session_scope() as session:
-        Scanner().scan(session, persist=True)
+        signals = Scanner().scan(session, persist=True)
+    return f"{len(signals)} candidate(s)"
 
 
-def daily_rollup_job() -> None:
+def instruments_job() -> str:
+    """Retire expired contracts; sync lot/tick size and tradingsymbol from Kite."""
+    from orca.services.instruments import refresh_instruments
+
+    with session_scope() as session:
+        result = refresh_instruments(session)
+    return f"{result['retired']} retired, {result['updated']} updated"
+
+
+def daily_rollup_job() -> str:
     """End-of-day housekeeping hook (retrain, export, report)."""
+    from sqlalchemy import delete
+
+    from orca.models import JobRun
+
+    cutoff = datetime.now(UTC) - timedelta(days=JOB_RUN_RETENTION_DAYS)
+    with session_scope() as session:
+        pruned = session.execute(delete(JobRun).where(JobRun.started_at < cutoff)).rowcount
     log.info("daily rollup for %s - add retraining/reporting here", date.today())
+    return f"pruned {pruned} job run(s)"
 
 
 def token_check_job() -> None:
     from orca.services.broker_tokens import recheck_saved
 
-    try:
-        recheck_saved()
-    except Exception:  # noqa: BLE001
-        log.exception("token re-check failed")
+    recheck_saved()
 
 
 def events_job() -> None:
@@ -80,10 +145,7 @@ def events_job() -> None:
     """
     from orca.services.events import refresh_events
 
-    try:
-        refresh_events()
-    except Exception:  # noqa: BLE001
-        log.exception("market events pull failed")
+    refresh_events()
 
 
 def build_scheduler() -> BackgroundScheduler:
@@ -94,29 +156,30 @@ def build_scheduler() -> BackgroundScheduler:
     )
 
     scheduler.add_job(
-        snapshot_job,
+        recorded("snapshot", snapshot_job),
         "interval",
         seconds=settings.snapshot_interval_sec,
         id="snapshot",
         name="capture option chains",
     )
     scheduler.add_job(
-        tracker_job,
+        recorded("tracker", tracker_job),
         "interval",
         seconds=settings.tracker_interval_sec,
         id="tracker",
         name="track open trades",
     )
     scheduler.add_job(
-        scan_job,
+        recorded("scan", scan_job),
         "interval",
-        seconds=max(settings.snapshot_interval_sec * 5, 300),
+        # Independent of snapshot cadence: the scanner fetches its own live chain.
+        seconds=300,
         id="scan",
         name="rank candidates",
     )
     if settings.token_check_interval_sec > 0:
         scheduler.add_job(
-            token_check_job,
+            recorded("token-check", token_check_job),
             "interval",
             seconds=settings.token_check_interval_sec,
             id="token-check",
@@ -125,7 +188,7 @@ def build_scheduler() -> BackgroundScheduler:
     if settings.events_enabled:
         at = time.fromisoformat(settings.events_refresh_time)
         scheduler.add_job(
-            events_job,
+            recorded("events", events_job),
             "cron",
             hour=at.hour,
             minute=at.minute,
@@ -136,7 +199,23 @@ def build_scheduler() -> BackgroundScheduler:
             # Only due sources are fetched, so restarts cost nothing.
             next_run_time=datetime.now(get_universe().market.tz) + timedelta(seconds=30),
         )
-    scheduler.add_job(daily_rollup_job, "cron", hour=16, minute=0, id="rollup", name="daily rollup")
+    # Kite publishes the day's dump before 08:45 IST (see orca.symbols).
+    scheduler.add_job(
+        recorded("instruments", instruments_job),
+        "cron",
+        hour=8,
+        minute=50,
+        id="instruments",
+        name="refresh instruments",
+    )
+    scheduler.add_job(
+        recorded("rollup", daily_rollup_job),
+        "cron",
+        hour=16,
+        minute=0,
+        id="rollup",
+        name="daily rollup",
+    )
     return scheduler
 
 

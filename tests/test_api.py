@@ -100,6 +100,19 @@ def test_scan_then_take_then_exit(client) -> None:
     closed = client.post(f"/api/trades/{trade['id']}/exit?reason=test").json()
     assert closed["status"] == "CLOSED"
 
+    orders = client.get(f"/api/orders?trade_id={trade['id']}").json()
+    legs = len(trade["legs"])
+    assert len(orders) == 2 * legs  # one entry + one exit per leg
+    assert {o["purpose"] for o in orders} == {"ENTRY", "EXIT"}
+    first = orders[0]
+    assert first["account"] == "paper" and first["underlying"] == trade["underlying"]
+    assert first["leg"] and first["client_order_id"] and first["fills"]
+    exits = client.get(f"/api/orders?trade_id={trade['id']}&purpose=exit").json()
+    assert len(exits) == legs
+    assert client.get(f"/api/orders/{first['id']}").json()["id"] == first["id"]
+    assert client.get("/api/orders?start=2030-01-01").json() == []
+    assert client.get("/api/orders?start=2030-01-02&end=2030-01-01").status_code == 400
+
 
 def test_model_train_synthetic(client) -> None:
     body = client.post(

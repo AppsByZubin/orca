@@ -217,6 +217,49 @@ class TradeOut(BaseModel):
     legs: list[TradeLegOut] = Field(default_factory=list)
 
 
+# --- orders -----------------------------------------------------------------
+class OrderFillOut(BaseModel):
+    id: int
+    fill_id: str | None = None
+    qty: int
+    price: float
+    ts: datetime
+
+
+class OrderOut(BaseModel):
+    """One row of broker_orders, with the trade/leg/account it belongs to."""
+
+    id: int
+    placed_at: datetime
+    gateway: str
+    account: str | None = None
+    trade_id: int | None = None
+    leg_id: int | None = None
+    parent_order_id: int | None = None
+    underlying: str | None = None
+    expiry: date | None = None
+    strategy_id: str | None = None
+    leg: str | None = None  # "SELL 25700CE"
+    client_order_id: str | None = None
+    broker_order_id: str | None = None
+    exchange_order_id: str | None = None
+    tag: str | None = None
+    tradingsymbol: str
+    exchange: str
+    transaction_type: str
+    product: str
+    order_type: str
+    purpose: str
+    quantity: int
+    price: float | None = None
+    trigger_price: float | None = None
+    filled_quantity: int
+    average_price: float | None = None
+    status: str
+    message: str | None = None
+    fills: list[OrderFillOut] = Field(default_factory=list)
+
+
 class TradeFromSignalRequest(BaseModel):
     signal_id: int
     lots: int = 1

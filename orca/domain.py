@@ -43,6 +43,54 @@ class LegStatus(StrEnum):
     REJECTED = "REJECTED"
 
 
+class OrderPurpose(StrEnum):
+    ENTRY = "ENTRY"
+    EXIT = "EXIT"
+    SL = "SL"
+    ADJUST = "ADJUST"
+
+
+class ExitReason(StrEnum):
+    """Why a trade closed - the controlled vocabulary of trades.exit_reason."""
+
+    TARGET = "TARGET"
+    STOP = "STOP"
+    TRAIL = "TRAIL"
+    MANUAL = "MANUAL"
+    KILL = "KILL"
+    EXPIRY = "EXPIRY"
+
+    @classmethod
+    def from_text(cls, reason: str | None) -> ExitReason:
+        """Map a free-text reason ("target", "trail_be", "demo") onto the enum."""
+        text = (reason or "").strip().upper()
+        aliases = {"SL": cls.STOP, "STOPLOSS": cls.STOP, "TRAIL_BE": cls.TRAIL}
+        if text in aliases:
+            return aliases[text]
+        try:
+            return cls(text)
+        except ValueError:
+            return cls.MANUAL
+
+
+class TradeEventKind(StrEnum):
+    ENTERED = "ENTERED"
+    LEG_EXITED = "LEG_EXITED"
+    EXITED = "EXITED"  # whole trade closed
+    SL_HIT = "SL_HIT"
+    TARGET_HIT = "TARGET_HIT"
+    ALERT = "ALERT"
+    KILLED = "KILLED"
+    NOTE = "NOTE"
+
+
+class ControlScope(StrEnum):
+    GLOBAL = "global"
+    UNDERLYING = "underlying"
+    STRATEGY = "strategy"
+    ACCOUNT = "account"
+
+
 class OrderStatus(StrEnum):
     PENDING = "PENDING"
     COMPLETE = "COMPLETE"

@@ -16,6 +16,7 @@ dist/
 # runtime data: local db, model artifacts, captured snapshots
 data/*.db
 data/*.db-journal
+data/*.db.*.bak
 data/models/*.joblib
 data/models/*.json
 data/snapshots/

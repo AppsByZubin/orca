@@ -25,6 +25,7 @@ from orca.schemas import (
 from orca.services.risk import check_candidate
 from orca.services.tracker import Tracker, portfolio_summary
 from orca.services.trade_service import (
+    EntryBlocked,
     TradeService,
     candidate_from_signal,
     get_trade,
@@ -76,7 +77,7 @@ def from_signal(
     )
     signal.taken = True
     if request.place:
-        service.enter(session, trade)
+        _enter(session, service, trade)
     session.commit()
     return trade_to_out(trade)
 
@@ -97,7 +98,7 @@ def manual(request: ManualTradeRequest, session: Session = Depends(db_session)) 
     except KeyError as exc:
         raise HTTPException(404, str(exc)) from exc
     if request.place:
-        service.enter(session, trade)
+        _enter(session, service, trade)
     session.commit()
     return trade_to_out(trade)
 
@@ -109,7 +110,7 @@ def enter(trade_id: int, session: Session = Depends(db_session)) -> TradeOut:
         raise HTTPException(404, f"trade {trade_id} not found")
     if trade.status != TradeStatus.DRAFT.value:
         raise HTTPException(409, f"trade {trade_id} is {trade.status}, not DRAFT")
-    TradeService().enter(session, trade)
+    _enter(session, TradeService(), trade)
     session.commit()
     return trade_to_out(trade)
 
@@ -150,11 +151,9 @@ def exit_leg(
     leg = next((lg for lg in trade.legs if lg.id == leg_id), None)
     if leg is None:
         raise HTTPException(404, f"leg {leg_id} not on trade {trade_id}")
-    TradeService().exit_leg(session, leg, reason=reason)
-    trade.realized_pnl = round(sum(lg.realized_pnl for lg in trade.legs), 2)
-    if not trade.open_legs:
-        trade.status = TradeStatus.CLOSED.value
-        trade.exit_ts = datetime.now(IST)
+    service = TradeService()
+    service.exit_leg(session, leg, reason=reason)
+    service.finish_if_flat(session, trade, reason=reason)
     session.commit()
     return trade_to_out(trade)
 
@@ -247,3 +246,13 @@ def track_all(session: Session = Depends(db_session)) -> dict:
         ],
         "summary": portfolio_summary(session),
     }
+
+
+def _enter(session: Session, service: TradeService, trade) -> None:  # noqa: ANN001 - Trade
+    """Place the entry; a kill switch / order block becomes a 409 (the draft and
+    its 'entry refused' event are kept)."""
+    try:
+        service.enter(session, trade)
+    except EntryBlocked as exc:
+        session.commit()
+        raise HTTPException(409, {"error": "entry blocked", "reason": str(exc)}) from exc

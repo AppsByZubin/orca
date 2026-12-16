@@ -19,6 +19,7 @@ from orca.logging_setup import get_logger
 from orca.ml.features import market_context
 from orca.models import ChainSnapshot as ChainSnapshotRow
 from orca.models import OptionQuoteRow, UnderlyingDaily
+from orca.services.instruments import upsert_from_chain
 
 log = get_logger(__name__)
 
@@ -57,6 +58,15 @@ class MarketDataService:
         return self.feed.get_option_chain(underlying, expiry)
 
     def persist_chain(self, session: Session, chain: ChainSnapshot) -> ChainSnapshotRow:
+        ids = upsert_from_chain(session, chain)
+        skipped = sum(1 for o in chain.options if o.instrument_key not in ids)
+        if skipped:
+            log.warning(
+                "%s %s: %d quote(s) without an instrument_key not stored",
+                chain.underlying,
+                chain.expiry,
+                skipped,
+            )
         row = ChainSnapshotRow(
             underlying=chain.underlying,
             expiry=chain.expiry,
@@ -68,10 +78,7 @@ class MarketDataService:
             source=chain.source,
             quotes=[
                 OptionQuoteRow(
-                    instrument_key=o.instrument_key,
-                    tradingsymbol=o.tradingsymbol,
-                    strike=o.strike,
-                    option_type=o.option_type.value,
+                    instrument_id=ids[o.instrument_key],
                     ltp=o.ltp,
                     bid=o.bid,
                     ask=o.ask,
@@ -85,6 +92,7 @@ class MarketDataService:
                     vega=o.vega,
                 )
                 for o in chain.options
+                if o.instrument_key in ids
             ],
         )
         session.add(row)

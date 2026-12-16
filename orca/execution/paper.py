@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import itertools
 from datetime import UTC, datetime
+from uuid import uuid4
 
 from orca.domain import OrderStatus
 from orca.execution.base import OrderGateway, OrderRequest, OrderResult
@@ -25,6 +26,7 @@ class PaperGateway(OrderGateway):
     def __init__(self, feed=None) -> None:  # noqa: ANN001 - MarketDataProvider, lazy to avoid cycle
         self._feed = feed
         self._seq = itertools.count(1)
+        self._run = uuid4().hex[:6]
         self._orders: dict[str, OrderResult] = {}
 
     @property
@@ -49,7 +51,8 @@ class PaperGateway(OrderGateway):
         # Buys fill a touch higher, sells a touch lower.
         drift = SLIPPAGE_PCT if request.transaction_type == "BUY" else -SLIPPAGE_PCT
         fill = round(max(price * (1 + drift), 0.05), 2)
-        order_id = f"PAPER-{datetime.now(UTC):%Y%m%d}-{next(self._seq):05d}"
+        # The run token keeps ids unique across restarts (the counter starts over).
+        order_id = f"PAPER-{datetime.now(UTC):%Y%m%d}-{self._run}-{next(self._seq):05d}"
         result = OrderResult(
             ok=True,
             order_id=order_id,

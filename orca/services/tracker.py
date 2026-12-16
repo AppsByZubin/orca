@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -23,9 +23,10 @@ from sqlalchemy.orm import Session
 from orca.analytics.greeks import greeks as bs_greeks
 from orca.analytics.greeks import implied_vol, year_fraction
 from orca.config import get_universe
-from orca.domain import ChainSnapshot, LegStatus, OptionType, TradeStatus
+from orca.domain import ChainSnapshot, LegStatus, OptionType, TradeEventKind, TradeStatus
 from orca.logging_setup import get_logger
 from orca.models import Trade, TradeLeg, TradeSnapshot
+from orca.services import accounts
 from orca.services.market_data import MarketDataService
 from orca.services.trade_service import TradeService
 
@@ -33,6 +34,7 @@ log = get_logger(__name__)
 
 DELTA_BREACH_PER_LOT = 0.45  # |net delta| per lot that counts as directional
 EXPIRY_CLOSE_WARN_MIN = 45
+ALERT_REPEAT_MIN = 5  # a persisting alert is re-logged at most this often
 
 
 @dataclass
@@ -92,6 +94,7 @@ class Tracker:
                     results.append(self.track(session, trade, chain))
                 except Exception as exc:  # noqa: BLE001 - one bad trade must not stop the loop
                     log.exception("tracking failed for trade %s: %s", trade.id, exc)
+
         return results
 
     def _load_chain(self, symbol: str, expiry: date) -> ChainSnapshot | None:
@@ -170,6 +173,8 @@ class Tracker:
         )
 
         self._evaluate_rules(session, trade, result, chain)
+        if trade.account_id is not None:
+            accounts.update_mtm_range(session, trade.account_id)
         session.flush()
         return result
 
@@ -278,16 +283,38 @@ class Tracker:
             if 0 < minutes_left <= EXPIRY_CLOSE_WARN_MIN:
                 add("warn", "expiry_close", f"{minutes_left}m to close on expiry day")
 
-        if alerts:
-            existing = list(trade.alerts or [])
-            trade.alerts = (existing + alerts)[-25:]
+        self._log_alerts(trade, alerts)
         result.alerts = alerts
 
         if result.action == "exit" and trade.auto_exit:
-            reason = "target" if hit_target else "stop"
+            reason = "target" if hit_target else "stop" if hit_stop else "trail"
             log.info("auto-exiting trade %s (%s)", trade.id, reason)
             self.trades.exit_trade(session, trade, reason=reason)
             result.status = trade.status
+
+    @staticmethod
+    def _log_alerts(trade: Trade, alerts: list[dict]) -> None:
+        """Record this tick's alerts as trade events. A condition that persists
+        (delta breach, beyond breakevens) is re-logged at most every
+        ALERT_REPEAT_MIN, not on every 15-second tick."""
+        now = datetime.now(UTC)
+        last_seen: dict[str, datetime] = {}
+        for event in trade.events:
+            code = (event.payload or {}).get("code")
+            if code and event.ts is not None:
+                ts = event.ts if event.ts.tzinfo else event.ts.replace(tzinfo=UTC)
+                last_seen[code] = max(last_seen.get(code, ts), ts)
+        kinds = {"target": TradeEventKind.TARGET_HIT, "stop": TradeEventKind.SL_HIT}
+        for alert in alerts:
+            seen = last_seen.get(alert["code"])
+            if seen is not None and now - seen < timedelta(minutes=ALERT_REPEAT_MIN):
+                continue
+            trade.log_event(
+                kinds.get(alert["code"], TradeEventKind.ALERT),
+                alert["message"],
+                level=alert["level"],
+                code=alert["code"],
+            )
 
 
 # ---------------------------------------------------------------------------
