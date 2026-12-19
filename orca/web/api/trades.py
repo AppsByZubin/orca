@@ -11,17 +11,25 @@ from sqlalchemy.orm import Session
 
 from orca.analytics.greeks import year_fraction
 from orca.analytics.payoff import payoff_profile
+from orca.config import get_universe
 from orca.db import db_session
 from orca.domain import LegStatus, OptionType, Side, TradeStatus
-from orca.models import Signal, TradeSnapshot
+from orca.feeds import FeedError, feed_is_fallback
+from orca.jobs.scheduler import is_market_open
+from orca.models import Signal, Trade, TradeSnapshot
 from orca.schemas import (
+    CustomLegsRequest,
+    CustomPreviewOut,
+    CustomTradeRequest,
     ManualTradeRequest,
     PayoffOut,
     TradeFromSignalRequest,
     TradeOut,
     TradeUpdateRequest,
+    custom_to_out,
     trade_to_out,
 )
+from orca.services.custom_trade import CustomBuild, CustomLeg, CustomTradeError, build_custom
 from orca.services.risk import check_candidate
 from orca.services.tracker import Tracker, portfolio_summary
 from orca.services.trade_service import (
@@ -101,6 +109,78 @@ def manual(request: ManualTradeRequest, session: Session = Depends(db_session)) 
         _enter(session, service, trade)
     session.commit()
     return trade_to_out(trade)
+
+
+@router.post("/trades/custom/preview", response_model=CustomPreviewOut)
+def custom_preview(
+    request: CustomLegsRequest, session: Session = Depends(db_session)
+) -> CustomPreviewOut:
+    """Price a hand-built leg set off the live chain: payoff, greeks, margin,
+    and the risk checks placing it would run. Nothing is stored."""
+    build = _build_custom(request)
+    return custom_to_out(build, _custom_violations(session, build))
+
+
+@router.post("/trades/custom", response_model=TradeOut)
+def custom_trade(request: CustomTradeRequest, session: Session = Depends(db_session)) -> TradeOut:
+    """Re-price the legs, run the risk checks, then create (and by default
+    enter) the trade. Entry is a market basket, like every ORCA entry."""
+    build = _build_custom(request)
+    violations = _custom_violations(session, build)
+    if violations:
+        raise HTTPException(409, {"error": "risk checks failed", "violations": violations})
+    service = TradeService()
+    trade = service.create_custom(session, build, auto_exit=request.auto_exit, notes=request.notes)
+    _apply_limits(trade, request)
+    if request.place:
+        _enter(session, service, trade)
+        _apply_limits(trade, request)  # entry re-derives the defaults from the fills
+    session.commit()
+    return trade_to_out(trade)
+
+
+def _build_custom(request: CustomLegsRequest) -> CustomBuild:
+    try:
+        underlying = get_universe().get(request.underlying)
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    legs = [
+        CustomLeg(
+            strike=leg.strike,
+            option_type=OptionType(leg.option_type),
+            side=Side(leg.side),
+            lots=leg.lots,
+        )
+        for leg in request.legs
+    ]
+    try:
+        build = build_custom(underlying, request.expiry, legs)
+    except CustomTradeError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except FeedError as exc:
+        raise HTTPException(502, f"feed error: {exc}") from exc
+    if not is_market_open():
+        build.warnings.append(
+            "market is closed: a live broker rejects market orders now; "
+            "paper fills at the last traded price"
+        )
+    return build
+
+
+def _custom_violations(session: Session, build: CustomBuild) -> list[str]:
+    problems = check_candidate(session, build.candidate, build.size_lots)
+    if feed_is_fallback():
+        problems.append(
+            "prices are simulated: no current Upstox token, so the mock feed is standing in"
+        )
+    return problems
+
+
+def _apply_limits(trade: Trade, request: CustomTradeRequest) -> None:
+    if request.stop_loss_amount is not None:
+        trade.stop_loss_amount = request.stop_loss_amount
+    if request.target_amount is not None:
+        trade.target_amount = request.target_amount
 
 
 @router.post("/trades/{trade_id}/enter", response_model=TradeOut)

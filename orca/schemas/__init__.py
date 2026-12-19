@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from orca.domain import Candidate, ChainSnapshot
 from orca.models import Signal, Trade
 from orca.schemas.api import (
     CandidateOut,
     ChainOut,
+    CustomLegOut,
+    CustomLegsRequest,
+    CustomPreviewOut,
+    CustomTradeRequest,
     HealthOut,
     LegOut,
     ManualLegIn,
@@ -23,9 +29,16 @@ from orca.schemas.api import (
     UnderlyingOut,
 )
 
+if TYPE_CHECKING:
+    from orca.services.custom_trade import CustomBuild
+
 __all__ = [
     "CandidateOut",
     "ChainOut",
+    "CustomLegOut",
+    "CustomLegsRequest",
+    "CustomPreviewOut",
+    "CustomTradeRequest",
     "HealthOut",
     "LegOut",
     "ManualLegIn",
@@ -42,6 +55,7 @@ __all__ = [
     "UnderlyingOut",
     "candidate_to_out",
     "chain_to_out",
+    "custom_to_out",
     "signal_to_out",
     "trade_to_out",
 ]
@@ -203,4 +217,52 @@ def trade_to_out(trade: Trade) -> TradeOut:
             )
             for leg in sorted(trade.legs, key=lambda lg: (lg.option_type, lg.strike))
         ],
+    )
+
+
+def custom_to_out(build: CustomBuild, violations: list[str]) -> CustomPreviewOut:
+    c, chain, g = build.candidate, build.chain, build.greeks
+    return CustomPreviewOut(
+        underlying=c.underlying,
+        expiry=c.expiry,
+        spot=chain.spot,
+        ts=chain.ts,
+        source=chain.source,
+        dte=chain.dte(),
+        legs=[
+            CustomLegOut(
+                strike=leg.strike,
+                option_type=leg.option_type.value,
+                side=leg.side.value,
+                lots=leg.lots,
+                lot_size=leg.lot_size,
+                quantity=leg.quantity,
+                price=leg.ref_price,
+                ltp=q.ltp,
+                bid=q.bid,
+                ask=q.ask,
+                iv=q.iv,
+                delta=q.delta,
+                theta=q.theta,
+                vega=q.vega,
+                tradingsymbol=leg.tradingsymbol,
+                instrument_key=leg.instrument_key,
+            )
+            for leg, q in zip(c.legs, build.quotes, strict=True)
+        ],
+        net_credit=c.net_credit,
+        max_profit=build.max_profit,
+        max_loss=build.max_loss,
+        breakevens=c.breakevens,
+        prob_of_profit=c.prob_of_profit,
+        margin_estimate=c.margin_estimate,
+        net_delta=g["delta"],
+        net_gamma=g["gamma"],
+        net_theta=g["theta"],
+        net_vega=g["vega"],
+        curve=[[x, y] for x, y in build.curve],
+        curve_today=[[x, y] for x, y in build.curve_today],
+        violations=violations,
+        warnings=build.warnings,
+        can_place=not violations,
     )

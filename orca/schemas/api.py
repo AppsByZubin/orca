@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -285,6 +286,78 @@ class ManualTradeRequest(BaseModel):
     strategy_id: str = "manual"
     auto_exit: bool = False
     place: bool = True
+
+
+class CustomLegIn(BaseModel):
+    """One leg of a hand-built trade. Prices come from the live chain server-side."""
+
+    strike: float = Field(gt=0)
+    option_type: Literal["CE", "PE"]
+    side: Literal["BUY", "SELL"]
+    lots: int = Field(1, ge=1, le=100)
+
+
+class CustomLegsRequest(BaseModel):
+    underlying: str
+    expiry: date
+    legs: list[CustomLegIn] = Field(min_length=1, max_length=8)
+
+
+class CustomTradeRequest(CustomLegsRequest):
+    place: bool = True  # False keeps it as a DRAFT
+    auto_exit: bool = False
+    notes: str | None = None
+    # Leave out to use the defaults ORCA derives from the entry credit/debit.
+    stop_loss_amount: float | None = Field(None, gt=0)
+    target_amount: float | None = Field(None, gt=0)
+
+
+class CustomLegOut(BaseModel):
+    strike: float
+    option_type: str
+    side: str
+    lots: int
+    lot_size: int
+    quantity: int
+    price: float  # what the payoff assumes: bid for sells, ask for buys, else LTP
+    ltp: float
+    bid: float | None = None
+    ask: float | None = None
+    iv: float | None = None
+    delta: float | None = None
+    theta: float | None = None
+    vega: float | None = None
+    tradingsymbol: str
+    instrument_key: str
+
+
+class CustomPreviewOut(BaseModel):
+    """A custom trade priced off the live chain. max_profit/max_loss are P&L
+    values (a loss is negative); null means unlimited. net_credit is the whole
+    position's premium: positive collects, negative pays."""
+
+    underlying: str
+    expiry: date
+    spot: float
+    ts: datetime
+    source: str
+    dte: int
+    legs: list[CustomLegOut]
+    net_credit: float
+    max_profit: float | None = None
+    max_loss: float | None = None
+    breakevens: list[float] = Field(default_factory=list)
+    prob_of_profit: float | None = None
+    margin_estimate: float | None = None
+    net_delta: float
+    net_gamma: float
+    net_theta: float
+    net_vega: float
+    curve: list[list[float]] = Field(default_factory=list)  # P&L at expiry
+    curve_today: list[list[float]] = Field(default_factory=list)  # theoretical P&L now
+    violations: list[str] = Field(default_factory=list)  # risk checks that block placing
+    warnings: list[str] = Field(default_factory=list)  # worth knowing, not blocking
+    can_place: bool
 
 
 class TradeUpdateRequest(BaseModel):

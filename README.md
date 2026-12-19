@@ -352,6 +352,8 @@ POST /api/signals/scan                  generate + score + rank candidates
 GET  /api/signals                       recent scored candidates
 POST /api/trades/from-signal            take a candidate (risk-checked, then placed)
 POST /api/trades/manual                 build a trade from explicit legs
+POST /api/trades/custom/preview         price legs picked off the chain: payoff, greeks, risk checks
+POST /api/trades/custom                 place them as one trade (risk-checked; place=false keeps a DRAFT)
 POST /api/trades/{id}/enter             send the entry basket for a DRAFT trade
 POST /api/trades/{id}/track             mark now
 PATCH /api/trades/{id}                  stop / target / auto-exit / trail flags

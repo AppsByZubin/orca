@@ -8,7 +8,9 @@ land in that account's daily ledger and in the trade's event log.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -30,8 +32,11 @@ from orca.execution import OrderGateway, OrderRequest, OrderResult, get_gateway
 from orca.logging_setup import get_logger
 from orca.models import BrokerOrder, OrderFill, Trade, TradeLeg
 from orca.services import accounts
-from orca.services.instruments import instrument_ids
+from orca.services.instruments import instrument_ids, upsert_from_chain
 from orca.symbols import resolve_tradingsymbol
+
+if TYPE_CHECKING:
+    from orca.services.custom_trade import CustomBuild
 
 log = get_logger(__name__)
 
@@ -155,6 +160,69 @@ class TradeService:
         self._link(session, trade)
         session.add(trade)
         session.flush()
+        return trade
+
+    def create_custom(
+        self,
+        session: Session,
+        build: CustomBuild,
+        auto_exit: bool = False,
+        notes: str | None = None,
+    ) -> Trade:
+        """DRAFT trade from a hand-built leg set (see orca.services.custom_trade).
+
+        Unlike create_from_candidate, every leg keeps its own lot count, so
+        ratio structures (1x2 and the like) survive."""
+        settings = get_settings()
+        candidate = build.candidate
+        underlying = get_universe().get(candidate.underlying)
+        # The legs' contracts get instruments rows, so the trade links to them.
+        upsert_from_chain(session, replace(build.chain, options=list(build.quotes)))
+        trade = Trade(
+            underlying=candidate.underlying,
+            expiry=candidate.expiry,
+            strategy_id=candidate.strategy_id,
+            template=candidate.template,
+            status=TradeStatus.DRAFT.value,
+            lots=build.size_lots,
+            lot_size=underlying.lot_size,
+            entry_spot=candidate.spot,
+            margin_blocked=candidate.margin_estimate,
+            auto_exit=auto_exit,
+            notes=notes,
+            meta={
+                "custom": True,
+                "breakevens": candidate.breakevens,
+                "prob_of_profit": candidate.prob_of_profit,
+                "max_profit": build.max_profit,
+                "max_loss": build.max_loss,
+                "net_credit": candidate.net_credit,
+                "greeks": build.greeks,
+            },
+        )
+        for leg in candidate.legs:
+            trade.legs.append(
+                TradeLeg(
+                    instrument_key=leg.instrument_key,
+                    tradingsymbol=leg.tradingsymbol
+                    or resolve_tradingsymbol(underlying, leg.expiry, leg.strike, leg.option_type),
+                    exchange=underlying.option_exchange,
+                    strike=leg.strike,
+                    option_type=leg.option_type.value,
+                    side=leg.side.value,
+                    lots=leg.lots,
+                    lot_size=underlying.lot_size,
+                    quantity=leg.lots * underlying.lot_size,
+                    status=LegStatus.PENDING.value,
+                )
+            )
+        expected = abs(candidate.net_credit)
+        trade.stop_loss_amount = expected * settings.default_stop_multiple
+        trade.target_amount = expected * settings.default_target_pct
+        self._link(session, trade)
+        session.add(trade)
+        session.flush()
+        log.info("draft custom trade %s created: %s", trade.id, candidate.describe())
         return trade
 
     # -- entry -----------------------------------------------------------

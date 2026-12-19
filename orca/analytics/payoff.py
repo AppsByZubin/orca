@@ -127,3 +127,44 @@ def prob_of_profit(
     inside_is_profit = legs is None or pnl_at(mid, legs) > 0
     inside = cdf(upper) - cdf(lower)
     return inside if inside_is_profit else 1 - inside
+
+
+def payoff_extremes(
+    legs: Sequence[LegTuple],
+) -> tuple[float | None, float | None, list[float]]:
+    """Exact expiry max profit, max loss and breakevens - not read off a window.
+
+    Expiry P&L is piecewise linear with kinks only at strikes, so it is pinned
+    down by its value at spot 0, at each strike, and its slope above the top
+    strike (net long calls rise forever, net short calls fall forever). Returns
+    (max_profit, max_loss, breakevens): both extremes are P&L values, so a loss
+    is negative, and None means unlimited in that direction.
+    """
+    if not legs:
+        return 0.0, 0.0, []
+    xs = [0.0, *sorted({float(s) for s, *_ in legs})]
+    ys = [pnl_at(x, legs) for x in xs]
+    # Above the top strike only calls move, one rupee per unit per point.
+    slope = sum(side.sign * qty for _s, t, side, qty, _e in legs if t is OptionType.CE)
+
+    max_profit: float | None = max(ys)
+    max_loss: float | None = min(ys)
+    if slope > 0:
+        max_profit = None
+    elif slope < 0:
+        max_loss = None
+
+    breakevens: list[float] = []
+    for (x0, y0), (x1, y1) in zip(
+        zip(xs, ys, strict=True), zip(xs[1:], ys[1:], strict=True), strict=False
+    ):
+        if y0 == 0.0 and x0 > 0:
+            breakevens.append(x0)
+        elif y0 * y1 < 0:
+            breakevens.append(x0 + (x1 - x0) * (-y0) / (y1 - y0))
+    top_x, top_y = xs[-1], ys[-1]
+    if top_y == 0.0 and top_x > 0:
+        breakevens.append(top_x)
+    elif slope != 0 and top_y * slope < 0:
+        breakevens.append(top_x - top_y / slope)
+    return max_profit, max_loss, sorted(round(b, 2) for b in breakevens)
