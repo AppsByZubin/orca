@@ -207,14 +207,17 @@ def adjust_custom(
     shift: int = 0,
     width: int = 0,
     hedge: int = 0,
+    lots: int = 0,
     market: MarketDataService | None = None,
     chain: ChainSnapshot | None = None,
 ) -> tuple[list[CustomLeg], Structure]:
-    """Apply shift / width / hedge (in strike steps) and check every new
+    """Apply shift / width / hedge (in strike steps) and lots, and check every new
     contract is listed. Raises CustomTradeError when the move does not apply."""
     _validate(legs)
     try:
-        moved = adjust(legs, underlying.strike_step, shift=shift, width=width, hedge=hedge)
+        moved = adjust(
+            legs, underlying.strike_step, shift=shift, width=width, hedge=hedge, lots=lots
+        )
     except StructureError as exc:
         raise CustomTradeError(str(exc)) from exc
     market = market or MarketDataService()

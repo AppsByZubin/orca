@@ -313,11 +313,13 @@ class CustomTradeRequest(CustomLegsRequest):
 
 
 class CustomAdjustRequest(CustomLegsRequest):
-    """Move the legs, each value in strike steps (negative moves down/in)."""
+    """Move the legs: shift/width/hedge in strike steps (negative moves
+    down/in), lots in units of the position's smallest lot ratio."""
 
     shift: int = Field(0, ge=-40, le=40)
     width: int = Field(0, ge=-40, le=40)
     hedge: int = Field(0, ge=-40, le=40)
+    lots: int = Field(0, ge=-100, le=100)
 
 
 class CustomStructureOut(BaseModel):
@@ -328,6 +330,7 @@ class CustomStructureOut(BaseModel):
     hedge: float | None = None  # null: no wings, or wings at different distances
     can_width: bool
     can_hedge: bool
+    multiplier: int = 1  # copies of the smallest lot ratio (2 for a 2x4)
 
 
 class CustomAdjustOut(BaseModel):

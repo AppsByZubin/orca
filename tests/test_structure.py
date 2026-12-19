@@ -97,6 +97,21 @@ def test_lots_and_sides_survive_moves() -> None:
     assert strikes(moved) == [25800, 26050]  # hedge widened by one, then shifted
 
 
+def test_lots_scale_the_whole_position() -> None:
+    assert describe(CONDOR).multiplier == 1
+    doubled = adjust(CONDOR, 50, lots=1)
+    assert [lg.lots for lg in doubled] == [2, 2, 2, 2]
+    assert strikes(doubled) == strikes(CONDOR)
+    ratio = [leg(25700, CE, B, 2), leg(25900, CE, S, 4)]
+    assert describe(ratio).multiplier == 2
+    assert [lg.lots for lg in adjust(ratio, 50, lots=1)] == [3, 6]  # ratio kept
+    assert [lg.lots for lg in adjust(ratio, 50, lots=-1)] == [1, 2]
+    with pytest.raises(StructureError, match="at least one lot"):
+        adjust(CONDOR, 50, lots=-1)
+    with pytest.raises(StructureError, match="100 lots"):
+        adjust(ratio, 50, lots=49)  # 51x102
+
+
 def test_moves_that_do_not_apply() -> None:
     with pytest.raises(StructureError, match="width"):
         adjust([leg(25500, PE, B), leg(25700, PE, S)], 50, width=1)

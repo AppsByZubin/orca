@@ -133,9 +133,9 @@ def custom_preview(
 
 @router.post("/trades/custom/adjust", response_model=CustomAdjustOut)
 def custom_adjust(request: CustomAdjustRequest) -> CustomAdjustOut:
-    """Shift the whole position, widen/narrow the sold body, or move the
-    hedges - each in strike steps. Returns the new legs; price them with
-    /trades/custom/preview."""
+    """Shift the whole position, widen/narrow the sold body, move the
+    hedges (each in strike steps), or scale every leg's lots together.
+    Returns the new legs; price them with /trades/custom/preview."""
     underlying = _underlying(request.underlying)
     try:
         legs, structure = adjust_custom(
@@ -145,6 +145,7 @@ def custom_adjust(request: CustomAdjustRequest) -> CustomAdjustOut:
             shift=request.shift,
             width=request.width,
             hedge=request.hedge,
+            lots=request.lots,
         )
     except CustomTradeError as exc:
         raise HTTPException(422, str(exc)) from exc

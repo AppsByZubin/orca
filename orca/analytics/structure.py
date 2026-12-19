@@ -19,16 +19,21 @@ Each adjustment is counted in strike steps:
                grows by two strikes); the wings move with them, so the
                hedge distance is kept
     hedge +1   every wing one strike further from its body leg
+    lots  +1   one more unit of the whole position: lots are a multiple of
+               the smallest ratio, so a 1x2 goes to 2x4, never 2x3
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from functools import reduce
+from math import gcd
 
 from orca.domain import OptionType, Side
 
 CE, PE = OptionType.CE, OptionType.PE
+MAX_LEG_LOTS = 100  # matches the API's per-leg cap
 
 
 class StructureError(ValueError):
@@ -50,6 +55,12 @@ class Structure:
     hedge: float | None  # None: no wings, or wings at different distances
     can_width: bool
     can_hedge: bool
+    multiplier: int = 1  # units of the smallest lot ratio; 2 for a 2x4 ratio spread
+
+
+def multiplier(legs: Sequence[StructLeg]) -> int:
+    """How many copies of the smallest whole-lot ratio the legs hold."""
+    return reduce(gcd, (leg.lots for leg in legs), 0) or 1
 
 
 def _split(legs: Sequence[StructLeg]) -> tuple[list[int], list[int]]:
@@ -97,16 +108,31 @@ def describe(legs: Sequence[StructLeg]) -> Structure:
         hedge=hedge,
         can_width=width is not None,
         can_hedge=hedgeable,
+        multiplier=multiplier(legs),
     )
 
 
 def adjust(
-    legs: Sequence[StructLeg], step: float, shift: int = 0, width: int = 0, hedge: int = 0
+    legs: Sequence[StructLeg],
+    step: float,
+    shift: int = 0,
+    width: int = 0,
+    hedge: int = 0,
+    lots: int = 0,
 ) -> list[StructLeg]:
-    """New legs after the moves, applied in the order width, hedge, shift."""
+    """New legs after the moves, applied in the order lots, width, hedge, shift."""
     if step <= 0:
         raise StructureError("strike step must be positive")
     out = list(legs)
+
+    if lots:
+        unit = multiplier(out)
+        target = unit + lots
+        if target < 1:
+            raise StructureError("the position needs at least one lot")
+        out = [replace(leg, lots=leg.lots // unit * target) for leg in out]
+        if any(leg.lots > MAX_LEG_LOTS for leg in out):
+            raise StructureError(f"a leg would exceed {MAX_LEG_LOTS} lots")
     body, wings = _split(out)
 
     if width:

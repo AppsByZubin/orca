@@ -227,6 +227,7 @@ def test_preview_names_the_structure(client) -> None:
         "hedge": 2 * step,
         "can_width": True,
         "can_hedge": True,
+        "multiplier": 1,
     }
 
 
@@ -254,3 +255,12 @@ def test_adjust_refuses_impossible_moves(client) -> None:
     assert resp.status_code == 422 and "one strike" in resp.json()["detail"]
     resp = client.post("/api/trades/custom/adjust", json={**order, "shift": 40})
     assert resp.status_code == 422 and "not listed" in resp.json()["detail"]
+
+
+def test_adjust_lots(client) -> None:
+    order = _order(client, STRANGLE_HEDGED)
+    body = client.post("/api/trades/custom/adjust", json={**order, "lots": 2}).json()
+    assert [leg["lots"] for leg in body["legs"]] == [3, 3, 3, 3]
+    assert body["structure"]["multiplier"] == 3
+    resp = client.post("/api/trades/custom/adjust", json={**order, "lots": -1})
+    assert resp.status_code == 422 and "at least one lot" in resp.json()["detail"]

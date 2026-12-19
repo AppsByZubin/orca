@@ -288,4 +288,5 @@ def structure_to_out(structure: Structure | None) -> CustomStructureOut:
         hedge=structure.hedge,
         can_width=structure.can_width,
         can_hedge=structure.can_hedge,
+        multiplier=structure.multiplier,
     )
