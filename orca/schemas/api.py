@@ -312,6 +312,29 @@ class CustomTradeRequest(CustomLegsRequest):
     target_amount: float | None = Field(None, gt=0)
 
 
+class CustomAdjustRequest(CustomLegsRequest):
+    """Move the legs, each value in strike steps (negative moves down/in)."""
+
+    shift: int = Field(0, ge=-40, le=40)
+    width: int = Field(0, ge=-40, le=40)
+    hedge: int = Field(0, ge=-40, le=40)
+
+
+class CustomStructureOut(BaseModel):
+    """What the leg set is, and the distances Shift / Width / Hedge act on."""
+
+    name: str
+    width: float | None = None  # null: no sold put + call pair
+    hedge: float | None = None  # null: no wings, or wings at different distances
+    can_width: bool
+    can_hedge: bool
+
+
+class CustomAdjustOut(BaseModel):
+    legs: list[CustomLegIn]
+    structure: CustomStructureOut
+
+
 class CustomLegOut(BaseModel):
     strike: float
     option_type: str
@@ -355,6 +378,7 @@ class CustomPreviewOut(BaseModel):
     net_vega: float
     curve: list[list[float]] = Field(default_factory=list)  # P&L at expiry
     curve_today: list[list[float]] = Field(default_factory=list)  # theoretical P&L now
+    structure: CustomStructureOut
     violations: list[str] = Field(default_factory=list)  # risk checks that block placing
     warnings: list[str] = Field(default_factory=list)  # worth knowing, not blocking
     can_place: bool

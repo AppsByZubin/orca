@@ -9,9 +9,13 @@ from orca.models import Signal, Trade
 from orca.schemas.api import (
     CandidateOut,
     ChainOut,
+    CustomAdjustOut,
+    CustomAdjustRequest,
+    CustomLegIn,
     CustomLegOut,
     CustomLegsRequest,
     CustomPreviewOut,
+    CustomStructureOut,
     CustomTradeRequest,
     HealthOut,
     LegOut,
@@ -30,14 +34,19 @@ from orca.schemas.api import (
 )
 
 if TYPE_CHECKING:
+    from orca.analytics.structure import Structure
     from orca.services.custom_trade import CustomBuild
 
 __all__ = [
     "CandidateOut",
     "ChainOut",
+    "CustomAdjustOut",
+    "CustomAdjustRequest",
+    "CustomLegIn",
     "CustomLegOut",
     "CustomLegsRequest",
     "CustomPreviewOut",
+    "CustomStructureOut",
     "CustomTradeRequest",
     "HealthOut",
     "LegOut",
@@ -56,6 +65,7 @@ __all__ = [
     "candidate_to_out",
     "chain_to_out",
     "custom_to_out",
+    "structure_to_out",
     "signal_to_out",
     "trade_to_out",
 ]
@@ -262,7 +272,20 @@ def custom_to_out(build: CustomBuild, violations: list[str]) -> CustomPreviewOut
         net_vega=g["vega"],
         curve=[[x, y] for x, y in build.curve],
         curve_today=[[x, y] for x, y in build.curve_today],
+        structure=structure_to_out(build.structure),
         violations=violations,
         warnings=build.warnings,
         can_place=not violations,
+    )
+
+
+def structure_to_out(structure: Structure | None) -> CustomStructureOut:
+    if structure is None:
+        return CustomStructureOut(name="", can_width=False, can_hedge=False)
+    return CustomStructureOut(
+        name=structure.name,
+        width=structure.width,
+        hedge=structure.hedge,
+        can_width=structure.can_width,
+        can_hedge=structure.can_hedge,
     )

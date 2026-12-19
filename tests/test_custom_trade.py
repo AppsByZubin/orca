@@ -216,3 +216,41 @@ def test_simulated_prices_cannot_be_placed(client, monkeypatch) -> None:
         assert client.post("/api/trades/custom", json=order).status_code == 409
     finally:
         reset_feed()
+
+
+def test_preview_names_the_structure(client) -> None:
+    body = client.post("/api/trades/custom/preview", json=_order(client, STRANGLE_HEDGED)).json()
+    step = get_universe().get("NIFTY").strike_step
+    assert body["structure"] == {
+        "name": "Short Iron Condor",
+        "width": 4 * step,
+        "hedge": 2 * step,
+        "can_width": True,
+        "can_hedge": True,
+    }
+
+
+def test_adjust_endpoint(client) -> None:
+    order = _order(client, STRANGLE_HEDGED)
+    step = get_universe().get("NIFTY").strike_step
+    resp = client.post("/api/trades/custom/adjust", json={**order, "width": 1, "shift": -1})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    old = [leg["strike"] for leg in order["legs"]]
+    new = [leg["strike"] for leg in body["legs"]]
+    # width +1: puts down a strike, calls up a strike; then everything down one.
+    assert new == [old[0] - 2 * step, old[1] - 2 * step, old[2], old[3]]
+    assert body["structure"]["width"] == 6 * step
+    # The adjusted legs price straight away.
+    assert (
+        client.post("/api/trades/custom/preview", json={**order, "legs": body["legs"]}).status_code
+        == 200
+    )
+
+
+def test_adjust_refuses_impossible_moves(client) -> None:
+    order = _order(client, STRANGLE_HEDGED)
+    resp = client.post("/api/trades/custom/adjust", json={**order, "hedge": -2})
+    assert resp.status_code == 422 and "one strike" in resp.json()["detail"]
+    resp = client.post("/api/trades/custom/adjust", json={**order, "shift": 40})
+    assert resp.status_code == 422 and "not listed" in resp.json()["detail"]

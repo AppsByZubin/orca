@@ -18,6 +18,9 @@ from orca.feeds import FeedError, feed_is_fallback
 from orca.jobs.scheduler import is_market_open
 from orca.models import Signal, Trade, TradeSnapshot
 from orca.schemas import (
+    CustomAdjustOut,
+    CustomAdjustRequest,
+    CustomLegIn,
     CustomLegsRequest,
     CustomPreviewOut,
     CustomTradeRequest,
@@ -27,9 +30,16 @@ from orca.schemas import (
     TradeOut,
     TradeUpdateRequest,
     custom_to_out,
+    structure_to_out,
     trade_to_out,
 )
-from orca.services.custom_trade import CustomBuild, CustomLeg, CustomTradeError, build_custom
+from orca.services.custom_trade import (
+    CustomBuild,
+    CustomLeg,
+    CustomTradeError,
+    adjust_custom,
+    build_custom,
+)
 from orca.services.risk import check_candidate
 from orca.services.tracker import Tracker, portfolio_summary
 from orca.services.trade_service import (
@@ -121,6 +131,39 @@ def custom_preview(
     return custom_to_out(build, _custom_violations(session, build))
 
 
+@router.post("/trades/custom/adjust", response_model=CustomAdjustOut)
+def custom_adjust(request: CustomAdjustRequest) -> CustomAdjustOut:
+    """Shift the whole position, widen/narrow the sold body, or move the
+    hedges - each in strike steps. Returns the new legs; price them with
+    /trades/custom/preview."""
+    underlying = _underlying(request.underlying)
+    try:
+        legs, structure = adjust_custom(
+            underlying,
+            request.expiry,
+            _custom_legs(request),
+            shift=request.shift,
+            width=request.width,
+            hedge=request.hedge,
+        )
+    except CustomTradeError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except FeedError as exc:
+        raise HTTPException(502, f"feed error: {exc}") from exc
+    return CustomAdjustOut(
+        legs=[
+            CustomLegIn(
+                strike=leg.strike,
+                option_type=leg.option_type.value,
+                side=leg.side.value,
+                lots=leg.lots,
+            )
+            for leg in legs
+        ],
+        structure=structure_to_out(structure),
+    )
+
+
 @router.post("/trades/custom", response_model=TradeOut)
 def custom_trade(request: CustomTradeRequest, session: Session = Depends(db_session)) -> TradeOut:
     """Re-price the legs, run the risk checks, then create (and by default
@@ -139,12 +182,15 @@ def custom_trade(request: CustomTradeRequest, session: Session = Depends(db_sess
     return trade_to_out(trade)
 
 
-def _build_custom(request: CustomLegsRequest) -> CustomBuild:
+def _underlying(symbol: str):  # noqa: ANN202 - config.Underlying
     try:
-        underlying = get_universe().get(request.underlying)
+        return get_universe().get(symbol)
     except KeyError as exc:
         raise HTTPException(404, str(exc)) from exc
-    legs = [
+
+
+def _custom_legs(request: CustomLegsRequest) -> list[CustomLeg]:
+    return [
         CustomLeg(
             strike=leg.strike,
             option_type=OptionType(leg.option_type),
@@ -153,8 +199,12 @@ def _build_custom(request: CustomLegsRequest) -> CustomBuild:
         )
         for leg in request.legs
     ]
+
+
+def _build_custom(request: CustomLegsRequest) -> CustomBuild:
+    underlying = _underlying(request.underlying)
     try:
-        build = build_custom(underlying, request.expiry, legs)
+        build = build_custom(underlying, request.expiry, _custom_legs(request))
     except CustomTradeError as exc:
         raise HTTPException(422, str(exc)) from exc
     except FeedError as exc:

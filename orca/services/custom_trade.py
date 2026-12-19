@@ -26,8 +26,9 @@ from orca.analytics.payoff import (
     pnl_at,
     prob_of_profit,
 )
+from orca.analytics.structure import StructLeg, Structure, StructureError, adjust, describe
 from orca.config import Underlying, get_settings
-from orca.domain import Candidate, ChainSnapshot, OptionQuote, OptionType, Side
+from orca.domain import Candidate, ChainSnapshot, OptionQuote, OptionType
 from orca.services.market_data import MarketDataService
 from orca.strategies.base import build_candidate, make_leg
 
@@ -43,12 +44,9 @@ class CustomTradeError(ValueError):
     """The leg set cannot be built: unknown contract, duplicate leg, no price..."""
 
 
-@dataclass(frozen=True)
-class CustomLeg:
-    strike: float
-    option_type: OptionType
-    side: Side
-    lots: int = 1
+# A requested leg: strike, option_type, side, lots. Shared with the structure
+# maths, so shift/width/hedge work on exactly what the API receives.
+CustomLeg = StructLeg
 
 
 @dataclass
@@ -61,6 +59,7 @@ class CustomBuild:
     curve: list[tuple[float, float]]  # P&L at expiry
     curve_today: list[tuple[float, float]]  # theoretical P&L now (Black-Scholes)
     greeks: dict[str, float]
+    structure: Structure | None = None
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -150,6 +149,7 @@ def build_custom(
         curve=curve,
         curve_today=curve_today,
         greeks=_net_greeks(tuples, quotes),
+        structure=describe(legs),
         warnings=warnings,
     )
 
@@ -198,3 +198,32 @@ def _net_greeks(legs: Sequence[LegTuple], quotes: Sequence[OptionQuote]) -> dict
             if value:
                 out[name] += value * side.sign * qty
     return {k: round(v, 4 if k == "gamma" else 2) for k, v in out.items()}
+
+
+def adjust_custom(
+    underlying: Underlying,
+    expiry: date,
+    legs: Sequence[CustomLeg],
+    shift: int = 0,
+    width: int = 0,
+    hedge: int = 0,
+    market: MarketDataService | None = None,
+    chain: ChainSnapshot | None = None,
+) -> tuple[list[CustomLeg], Structure]:
+    """Apply shift / width / hedge (in strike steps) and check every new
+    contract is listed. Raises CustomTradeError when the move does not apply."""
+    _validate(legs)
+    try:
+        moved = adjust(legs, underlying.strike_step, shift=shift, width=width, hedge=hedge)
+    except StructureError as exc:
+        raise CustomTradeError(str(exc)) from exc
+    market = market or MarketDataService()
+    chain = chain or market.chain(underlying, expiry)
+    listed = {(o.strike, o.option_type) for o in chain.options}
+    missing = [leg for leg in moved if (float(leg.strike), leg.option_type) not in listed]
+    if missing:
+        raise CustomTradeError(
+            f"{_label(missing[0])} is not listed for {underlying.symbol} "
+            f"{expiry:%d-%b-%Y} - the move goes past the chain"
+        )
+    return moved, describe(moved)
