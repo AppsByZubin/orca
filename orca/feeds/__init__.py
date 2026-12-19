@@ -9,7 +9,14 @@ from orca.logging_setup import get_logger
 
 log = get_logger(__name__)
 
-__all__ = ["FeedError", "MarketDataProvider", "MockProvider", "get_feed", "reset_feed"]
+__all__ = [
+    "FeedError",
+    "MarketDataProvider",
+    "MockProvider",
+    "feed_is_fallback",
+    "get_feed",
+    "reset_feed",
+]
 
 _cached: MarketDataProvider | None = None
 _cached_token: str | None = None  # the Upstox token _cached was built with
@@ -55,6 +62,14 @@ def get_feed() -> MarketDataProvider:
         _cached = build_feed()
         log.info("market feed: %s", _cached.name)
     return _cached
+
+
+def feed_is_fallback(feed: MarketDataProvider | None = None) -> bool:
+    """True when a real feed is configured but the synthetic mock is standing in
+    (no current Upstox token). Its prices are made up: show them as such, and
+    never persist them as market history."""
+    feed = feed or get_feed()
+    return feed.name != get_settings().feed_provider.lower()
 
 
 def reset_feed() -> None:

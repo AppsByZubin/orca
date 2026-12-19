@@ -79,7 +79,12 @@ def is_market_open(now: datetime | None = None) -> bool:
 
 def snapshot_job() -> str | bool:
     """Capture chains - this is how the ML training set gets built."""
+    from orca.feeds import feed_is_fallback
+
     if not is_market_open():
+        return SKIPPED
+    if feed_is_fallback():
+        log.warning("snapshot skipped: no current Upstox token, the mock feed is standing in")
         return SKIPPED
     with session_scope() as session:
         rows = MarketDataService().capture_all(session)
@@ -102,7 +107,9 @@ def tracker_job() -> str | bool:
 
 def scan_job() -> str | bool:
     """Refresh the ranked candidate list."""
-    if not is_market_open():
+    from orca.feeds import feed_is_fallback
+
+    if not is_market_open() or feed_is_fallback():
         return SKIPPED
     with session_scope() as session:
         signals = Scanner().scan(session, persist=True)

@@ -230,9 +230,12 @@ Two containers from one image, on purpose:
 staging box quietly pointed at a live gateway is worse than one that is down. It
 also warns when the active model is `synthetic`.
 
-Configuration lives in `deploy/staging.env`. Set `ORCA_FEED_PROVIDER=upstox` plus a
-daily token there for the genuinely useful staging mode: real market data, simulated
-fills. Note the API is bound to `127.0.0.1` because **it still has no
+Configuration lives in `deploy/staging.env`. It runs `ORCA_FEED_PROVIDER=upstox`:
+real market data, simulated fills. Paste each day's Upstox token on the UI's Tokens
+page. While there is no current token the mock feed stands in. The UI marks those
+prices `SIM` and nothing from it is stored as snapshots or signals. The top bar's
+**Resync** button (`POST /api/market/resync`) re-reads the token, re-fetches spot,
+pulls due event sources and re-ranks the scanner, then reloads every page's data. Note the API is bound to `127.0.0.1` because **it still has no
 authentication** - put it behind a VPN or an authenticating proxy before it is
 reachable from anywhere else.
 

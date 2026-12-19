@@ -63,8 +63,45 @@ def test_health(client) -> None:
     body = client.get("/api/health").json()
     assert body["ok"] is True
     assert body["feed"]["provider"] == "mock"
+    # Mock configured on purpose is not a fallback: its prices are expected.
+    assert body["feed"]["configured"] == "mock"
+    assert body["feed"]["fallback"] is False
     assert body["trading_enabled"] is False
     assert "NIFTY" in body["universe"]
+
+
+def test_resync_refetches_spots(client) -> None:
+    body = client.post("/api/market/resync?events=false&scan=false").json()
+    assert body["feed"]["provider"] == "mock"
+    assert body["feed"]["fallback"] is False
+    by_symbol = {s["symbol"]: s for s in body["spots"]}
+    assert "NIFTY" in by_symbol
+    assert by_symbol["NIFTY"]["spot"] > 0
+    assert by_symbol["NIFTY"]["error"] is None
+    assert body["events"] == {"ran": False}
+    assert body["scan"] == {"ran": False}
+
+
+@pytest.fixture
+def upstox_without_token(monkeypatch):
+    """Upstox configured, no usable token anywhere: the mock stands in."""
+    from orca.config import get_settings
+    from orca.feeds import reset_feed
+
+    monkeypatch.setattr(get_settings(), "feed_provider", "upstox")
+    monkeypatch.setattr("orca.services.broker_tokens.current_token", lambda _broker: "")
+    reset_feed()
+    yield
+    reset_feed()  # don't leave a feed built under these settings cached
+
+
+def test_resync_skips_scan_on_fallback_feed(client, upstox_without_token) -> None:
+    """Upstox configured but no token: the mock stands in, and its prices must
+    not be ranked into stored signals."""
+    body = client.post("/api/market/resync?events=false").json()
+    assert body["feed"]["fallback"] is True
+    assert body["scan"]["ran"] is False
+    assert client.get("/api/health").json()["feed"]["fallback"] is True
 
 
 def test_underlyings_and_chain(client) -> None:
@@ -139,3 +176,15 @@ def test_broker_callback_served_at_registered_path(anon) -> None:
     assert anon.get("/auth/upstox/callback").status_code == 422
     assert anon.get("/auth/kite/callback").status_code == 422
     assert anon.get("/auth/upstox/login").status_code == 401
+
+
+def test_snapshot_job_never_stores_fallback_mock(upstox_without_token, monkeypatch) -> None:
+    from orca.jobs import scheduler
+
+    monkeypatch.setattr(scheduler, "is_market_open", lambda: True)
+
+    def boom(*_a, **_k):
+        raise AssertionError("capture_all must not run on the fallback mock")
+
+    monkeypatch.setattr(scheduler.MarketDataService, "capture_all", boom)
+    assert scheduler.snapshot_job() is scheduler.SKIPPED

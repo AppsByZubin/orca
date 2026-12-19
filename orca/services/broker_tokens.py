@@ -93,6 +93,11 @@ def _forget_cache() -> None:
     _cache.clear()
 
 
+def reload() -> None:
+    """Re-read saved tokens from the DB on next use (skip the short cache)."""
+    _forget_cache()
+
+
 def _in_use(broker: Broker) -> bool:
     s = get_settings()
     if broker == "upstox":

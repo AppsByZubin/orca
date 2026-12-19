@@ -7,7 +7,7 @@ from fastapi import APIRouter
 from orca import __version__
 from orca.config import get_settings, get_universe
 from orca.execution import get_gateway
-from orca.feeds import get_feed
+from orca.feeds import feed_is_fallback, get_feed
 from orca.jobs.scheduler import is_market_open
 from orca.ml.model import get_model
 from orca.schemas.api import HealthOut, ModelInfoOut
@@ -33,12 +33,17 @@ def model_info() -> ModelInfoOut:
 @router.get("/health", response_model=HealthOut)
 def health() -> HealthOut:
     settings = get_settings()
+    feed = get_feed()
     return HealthOut(
         ok=True,
         env=settings.env,
         version=__version__,
         market_open=is_market_open(),
-        feed=get_feed().health(),
+        feed={
+            **feed.health(),
+            "configured": settings.feed_provider.lower(),
+            "fallback": feed_is_fallback(feed),
+        },
         gateway=get_gateway().health(),
         trading_enabled=settings.trading_enabled,
         model=model_info(),
