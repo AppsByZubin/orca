@@ -17,6 +17,7 @@ from orca.schemas.api import (
     CustomPreviewOut,
     CustomStructureOut,
     CustomTradeRequest,
+    ExitLegsRequest,
     HealthOut,
     LegOut,
     ManualLegIn,
@@ -24,6 +25,8 @@ from orca.schemas.api import (
     ModelInfoOut,
     OptionQuoteOut,
     PayoffOut,
+    PositionLegOut,
+    PositionOut,
     ScanRequest,
     TradeFromSignalRequest,
     TradeLegOut,
@@ -36,6 +39,7 @@ from orca.schemas.api import (
 if TYPE_CHECKING:
     from orca.analytics.structure import Structure
     from orca.services.custom_trade import CustomBuild
+    from orca.services.position import PositionView
 
 __all__ = [
     "CandidateOut",
@@ -48,6 +52,7 @@ __all__ = [
     "CustomPreviewOut",
     "CustomStructureOut",
     "CustomTradeRequest",
+    "ExitLegsRequest",
     "HealthOut",
     "LegOut",
     "ManualLegIn",
@@ -55,6 +60,8 @@ __all__ = [
     "ModelInfoOut",
     "OptionQuoteOut",
     "PayoffOut",
+    "PositionLegOut",
+    "PositionOut",
     "ScanRequest",
     "TradeFromSignalRequest",
     "TradeLegOut",
@@ -65,6 +72,7 @@ __all__ = [
     "candidate_to_out",
     "chain_to_out",
     "custom_to_out",
+    "position_to_out",
     "structure_to_out",
     "signal_to_out",
     "trade_to_out",
@@ -289,4 +297,63 @@ def structure_to_out(structure: Structure | None) -> CustomStructureOut:
         can_width=structure.can_width,
         can_hedge=structure.can_hedge,
         multiplier=structure.multiplier,
+    )
+
+
+def position_to_out(v: PositionView) -> PositionOut:
+    from datetime import date as _date
+
+    change = round(v.spot - v.prev_close, 2) if v.spot and v.prev_close else None
+    return PositionOut(
+        trade_id=v.trade_id,
+        underlying=v.underlying,
+        expiry=v.expiry,
+        dte=max((v.expiry - _date.today()).days, 0),
+        status=v.status,
+        ts=v.ts,
+        source=v.source,
+        lot_size=v.lot_size,
+        spot=v.spot,
+        prev_close=v.prev_close,
+        change=change,
+        change_pct=round(change / v.prev_close, 6) if change is not None else None,
+        total_pnl=round(v.total, 2),
+        booked=v.booked,
+        unbooked=v.unbooked,
+        charges=v.charges,
+        max_profit=v.max_profit,
+        max_loss=v.max_loss,
+        breakevens=v.breakevens,
+        delta=v.delta,
+        delta_fut=round(v.delta / v.lot_size, 2) if v.lot_size else 0.0,
+        gamma=v.gamma,
+        theta=v.theta,
+        vega=v.vega,
+        decay=v.decay,
+        margin_blocked=v.margin_blocked,
+        legs=[
+            PositionLegOut(
+                id=leg.id,
+                strike=leg.strike,
+                option_type=leg.option_type,
+                side=leg.side,
+                status=leg.status,
+                lots=leg.lots,
+                quantity=leg.quantity,
+                avg=leg.avg,
+                ltp=leg.ltp,
+                exit_price=leg.exit_price,
+                booked=leg.booked,
+                unbooked=leg.unbooked,
+                pnl=round(leg.pnl, 2),
+                live=leg.live,
+                tradingsymbol=leg.tradingsymbol,
+                delta=leg.delta,
+                gamma=leg.gamma,
+                theta=leg.theta,
+                vega=leg.vega,
+            )
+            for leg in v.legs
+        ],
+        warnings=v.warnings,
     )

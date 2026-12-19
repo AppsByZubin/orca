@@ -218,6 +218,69 @@ class TradeOut(BaseModel):
     legs: list[TradeLegOut] = Field(default_factory=list)
 
 
+class ExitLegsRequest(BaseModel):
+    leg_ids: list[int] = Field(min_length=1)
+    reason: str = "manual-legs"
+
+
+class PositionLegOut(BaseModel):
+    id: int
+    strike: float
+    option_type: str
+    side: str
+    status: str
+    lots: int
+    quantity: int  # signed: + bought, - sold
+    avg: float | None = None
+    ltp: float | None = None  # live while open; the exit price once closed
+    exit_price: float | None = None
+    booked: float
+    unbooked: float
+    pnl: float
+    live: bool  # false: no live price, ltp is the last stored mark
+    tradingsymbol: str = ""
+    delta: float | None = None
+    gamma: float | None = None
+    theta: float | None = None
+    vega: float | None = None
+
+
+class PositionOut(BaseModel):
+    """A trade marked at live prices, read-only (nothing is stored). P&L
+    figures are rupees; max_profit/max_loss are P&L at expiry including what
+    is booked, null meaning unlimited. decay is the time value still in the
+    open legs: what the position earns (+) or pays (-) by expiry if spot holds."""
+
+    trade_id: int
+    underlying: str
+    expiry: date
+    dte: int
+    status: str
+    ts: datetime
+    source: str
+    lot_size: int
+    spot: float | None = None
+    prev_close: float | None = None
+    change: float | None = None
+    change_pct: float | None = None
+    total_pnl: float  # booked + unbooked - charges, as Trade.total_pnl
+    booked: float
+    unbooked: float
+    charges: float
+    max_profit: float | None = None
+    max_loss: float | None = None
+    breakevens: list[float] = Field(default_factory=list)
+    delta: float
+    delta_fut: float  # delta in futures lots
+    gamma: float
+    theta: float
+    vega: float
+    decay: float
+    margin_blocked: float | None = None
+    legs: list[PositionLegOut] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
 # --- orders -----------------------------------------------------------------
 class OrderFillOut(BaseModel):
     id: int

@@ -393,6 +393,19 @@ class TradeService:
         log.info("trade %s exit (%s) P&L %.2f", trade.id, reason, trade.total_pnl)
         return trade
 
+    def exit_legs(
+        self, session: Session, trade: Trade, leg_ids: list[int], reason: str = "manual-legs"
+    ) -> Trade:
+        """Close the chosen open legs, sold ones first (as exit_trade does), and
+        close the trade too if that leaves it flat."""
+        wanted = set(leg_ids)
+        legs = [leg for leg in trade.open_legs if leg.id in wanted]
+        for leg in sorted(legs, key=lambda lg: 0 if lg.side == Side.SELL.value else 1):
+            self.exit_leg(session, leg, reason)
+        self.finish_if_flat(session, trade, reason)
+        session.flush()
+        return trade
+
     def finish_if_flat(self, session: Session, trade: Trade, reason: str = "manual") -> bool:
         """Close the trade once no leg is open. Returns True if it is (now) closed."""
         trade.realized_pnl = round(sum(leg.realized_pnl for leg in trade.legs), 2)

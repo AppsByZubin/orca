@@ -47,14 +47,19 @@ def payoff_profile(
     points: int = 161,
     iv: float | None = None,
     t_years: float | None = None,
+    offset: float = 0.0,
 ) -> PayoffProfile:
-    """Payoff curve, breakevens and max profit/loss over +/- span_pct of spot."""
+    """Payoff curve, breakevens and max profit/loss over +/- span_pct of spot.
+
+    `offset` shifts the whole curve - P&L already booked on legs that have
+    been exited, so a partly closed trade shows what it can still end at.
+    """
     if not legs:
-        return PayoffProfile(0.0, 0.0, [], 0.0, [])
+        return PayoffProfile(offset, offset, [], 0.0, [])
 
     lo, hi = spot * (1 - span_pct), spot * (1 + span_pct)
     step = (hi - lo) / (points - 1)
-    curve = [(lo + i * step, pnl_at(lo + i * step, legs)) for i in range(points)]
+    curve = [(lo + i * step, pnl_at(lo + i * step, legs) + offset) for i in range(points)]
 
     # Breakevens: linear interpolation wherever the curve crosses zero.
     breakevens: list[float] = []
@@ -81,7 +86,7 @@ def payoff_profile(
         max_loss = None  # undefined / theoretically unlimited
 
     pop = (
-        prob_of_profit(breakevens, spot, iv, t_years, legs)
+        prob_of_profit(breakevens, spot, iv, t_years, legs, offset)
         if iv and t_years and breakevens
         else None
     )
@@ -101,6 +106,7 @@ def prob_of_profit(
     iv: float,
     t_years: float,
     legs: Sequence[LegTuple] | None = None,
+    offset: float = 0.0,
 ) -> float | None:
     """Lognormal probability that expiry lands in the profitable region.
 
@@ -119,18 +125,19 @@ def prob_of_profit(
     if len(bes) == 1:
         # One crossing: profitable on whichever side currently pays.
         probe = bes[0] * 0.95
-        profitable_below = legs is not None and pnl_at(probe, legs) > 0
+        profitable_below = legs is not None and pnl_at(probe, legs) + offset > 0
         return cdf(bes[0]) if profitable_below else 1 - cdf(bes[0])
 
     lower, upper = bes[0], bes[-1]
     mid = 0.5 * (lower + upper)
-    inside_is_profit = legs is None or pnl_at(mid, legs) > 0
+    inside_is_profit = legs is None or pnl_at(mid, legs) + offset > 0
     inside = cdf(upper) - cdf(lower)
     return inside if inside_is_profit else 1 - inside
 
 
 def payoff_extremes(
     legs: Sequence[LegTuple],
+    offset: float = 0.0,
 ) -> tuple[float | None, float | None, list[float]]:
     """Exact expiry max profit, max loss and breakevens - not read off a window.
 
@@ -139,11 +146,14 @@ def payoff_extremes(
     strike (net long calls rise forever, net short calls fall forever). Returns
     (max_profit, max_loss, breakevens): both extremes are P&L values, so a loss
     is negative, and None means unlimited in that direction.
+
+    `offset` is P&L already locked in (closed legs of a trade): it lifts the
+    whole curve, so it moves the breakevens too.
     """
     if not legs:
-        return 0.0, 0.0, []
+        return offset, offset, []
     xs = [0.0, *sorted({float(s) for s, *_ in legs})]
-    ys = [pnl_at(x, legs) for x in xs]
+    ys = [pnl_at(x, legs) + offset for x in xs]
     # Above the top strike only calls move, one rupee per unit per point.
     slope = sum(side.sign * qty for _s, t, side, qty, _e in legs if t is OptionType.CE)
 

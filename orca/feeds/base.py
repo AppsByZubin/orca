@@ -31,6 +31,11 @@ class MarketDataProvider(ABC):
     def get_quotes(self, instrument_keys: list[str]) -> dict[str, Quote]:
         """Live quotes for arbitrary instruments, keyed by instrument_key."""
 
+    def get_spot_quote(self, underlying: Underlying) -> Quote:
+        """Spot with the previous session's close where the feed has it
+        (prev_close None otherwise) - what a day-change figure needs."""
+        return Quote(instrument_key=underlying.symbol, ltp=self.get_spot(underlying))
+
     def get_daily_closes(self, underlying: Underlying, days: int = 60) -> list[tuple[date, float]]:
         """Daily closes, oldest first. Optional - used for realized-vol features."""
         return []

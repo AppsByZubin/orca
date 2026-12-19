@@ -24,12 +24,15 @@ from orca.schemas import (
     CustomLegsRequest,
     CustomPreviewOut,
     CustomTradeRequest,
+    ExitLegsRequest,
     ManualTradeRequest,
     PayoffOut,
+    PositionOut,
     TradeFromSignalRequest,
     TradeOut,
     TradeUpdateRequest,
     custom_to_out,
+    position_to_out,
     structure_to_out,
     trade_to_out,
 )
@@ -289,6 +292,36 @@ def exit_leg(
     return trade_to_out(trade)
 
 
+@router.post("/trades/{trade_id}/exit-legs", response_model=TradeOut)
+def exit_legs(
+    trade_id: int, request: ExitLegsRequest, session: Session = Depends(db_session)
+) -> TradeOut:
+    """Close a chosen set of legs in one go - sold legs first, hedges last."""
+    trade = get_trade(session, trade_id)
+    if trade is None:
+        raise HTTPException(404, f"trade {trade_id} not found")
+    open_ids = {leg.id for leg in trade.open_legs}
+    unknown = sorted(set(request.leg_ids) - open_ids)
+    if unknown:
+        raise HTTPException(409, f"leg(s) {unknown} are not open legs of trade {trade_id}")
+    TradeService().exit_legs(session, trade, request.leg_ids, reason=request.reason)
+    session.commit()
+    return trade_to_out(trade)
+
+
+@router.get("/trades/{trade_id}/position", response_model=PositionOut)
+def position(trade_id: int, session: Session = Depends(db_session)) -> PositionOut:
+    """The trade marked at live LTPs: booked / unbooked P&L, max profit / loss,
+    breakevens, greeks and decay. Read-only - nothing is stored and no exit
+    rule runs, so it is safe to poll."""
+    from orca.services.position import live_position
+
+    trade = get_trade(session, trade_id)
+    if trade is None:
+        raise HTTPException(404, f"trade {trade_id} not found")
+    return position_to_out(live_position(session, trade))
+
+
 @router.post("/trades/{trade_id}/track", response_model=TradeOut)
 def track_now(trade_id: int, session: Session = Depends(db_session)) -> TradeOut:
     trade = get_trade(session, trade_id)
@@ -305,6 +338,14 @@ def payoff(trade_id: int, session: Session = Depends(db_session)) -> PayoffOut:
     if trade is None:
         raise HTTPException(404, f"trade {trade_id} not found")
 
+    # Partly exited: the curve is what the open legs can still do, shifted
+    # by what the exited ones booked. Fully open or fully closed: the whole
+    # structure as entered.
+    open_legs = [leg for leg in trade.legs if leg.status == LegStatus.OPEN.value]
+    closed = [leg for leg in trade.legs if leg.status == LegStatus.CLOSED.value]
+    partial = bool(open_legs) and bool(closed)
+    held = open_legs if partial else open_legs + closed
+    booked = sum(leg.realized_pnl for leg in closed) if partial else 0.0
     legs = [
         (
             leg.strike,
@@ -313,8 +354,7 @@ def payoff(trade_id: int, session: Session = Depends(db_session)) -> PayoffOut:
             leg.quantity,
             leg.entry_price or 0.0,
         )
-        for leg in trade.legs
-        if leg.status in {LegStatus.OPEN.value, LegStatus.CLOSED.value}
+        for leg in held
     ]
     spot = trade.entry_spot or (trade.legs[0].strike if trade.legs else 0.0)
     snapshot = session.scalars(
@@ -327,7 +367,11 @@ def payoff(trade_id: int, session: Session = Depends(db_session)) -> PayoffOut:
         spot = snapshot.spot
 
     profile = payoff_profile(
-        legs, spot, iv=0.13, t_years=year_fraction(trade.expiry, datetime.now(IST))
+        legs,
+        spot,
+        iv=0.13,
+        t_years=year_fraction(trade.expiry, datetime.now(IST)),
+        offset=booked,
     )
     return PayoffOut(
         spot=spot,

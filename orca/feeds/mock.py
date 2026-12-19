@@ -45,6 +45,20 @@ class MockProvider(MarketDataProvider):
         )
         return round(base * (1 + day_drift + minute_noise), 2)
 
+    def get_spot_quote(self, underlying: Underlying) -> Quote:
+        """Previous close: the last weekday's end-of-day level of the same walk."""
+        base = BASE_SPOT.get(underlying.symbol, 20000.0)
+        prev = datetime.now(UTC).date() - timedelta(days=1)
+        while prev.weekday() >= 5:
+            prev -= timedelta(days=1)
+        drift = _jitter(f"{self.seed}:{underlying.symbol}:{prev:%Y-%m-%d}", -0.012, 0.012)
+        return Quote(
+            instrument_key=underlying.symbol,
+            ltp=self.get_spot(underlying),
+            ts=datetime.now(UTC),
+            prev_close=round(base * (1 + drift), 2),
+        )
+
     # -- expiries --------------------------------------------------------
     def get_expiries(self, underlying: Underlying, count: int = 4) -> list[date]:
         today = date.today()

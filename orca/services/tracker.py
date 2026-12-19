@@ -126,7 +126,7 @@ class Tracker:
         for leg in trade.legs:
             if leg.status != LegStatus.OPEN.value:
                 continue
-            price, leg_greeks = self._mark_leg(leg, chain, quotes, spot, t_years)
+            price, leg_greeks = self.mark_leg(leg, chain, quotes, spot, t_years)
             if price is None:
                 continue
             unrealized += leg.mark(price)
@@ -179,7 +179,7 @@ class Tracker:
         return result
 
     # -- marking ---------------------------------------------------------
-    def _mark_leg(
+    def mark_leg(
         self,
         leg: TradeLeg,
         chain: ChainSnapshot | None,
@@ -187,6 +187,8 @@ class Tracker:
         spot: float | None,
         t_years: float,
     ) -> tuple[float | None, dict[str, float] | None]:
+        """(price, greeks) for a leg: from the chain, else from `quotes` by
+        instrument key. Reads only - the leg is not changed."""
         option_type = OptionType(leg.option_type)
         if chain is not None:
             quote = chain.get(leg.strike, option_type)

@@ -360,7 +360,9 @@ POST /api/trades/{id}/track             mark now
 PATCH /api/trades/{id}                  stop / target / auto-exit / trail flags
 POST /api/trades/{id}/exit              close every open leg
 POST /api/trades/{id}/legs/{leg}/exit   close one leg
-GET  /api/trades/{id}/payoff            expiry payoff curve + breakevens
+GET  /api/trades/{id}/payoff            expiry payoff curve + breakevens (open legs + booked once partly exited)
+GET  /api/trades/{id}/position          legs marked at live LTP: booked / unbooked, max P&L, greeks, decay (read-only)
+POST /api/trades/{id}/exit-legs         exit the selected open legs (sold legs first)
 GET  /api/trades/{id}/history           MTM time series
 GET  /api/portfolio                     aggregate open risk
 POST /api/portfolio/track               tracker tick for every open trade

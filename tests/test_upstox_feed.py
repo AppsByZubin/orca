@@ -137,6 +137,12 @@ def test_spot_uses_v3_ltp(feed) -> None:
     assert req.headers["Authorization"] == "Bearer tok"
 
 
+def test_spot_quote_carries_previous_close(feed) -> None:
+    q = feed.get_spot_quote(u("NIFTY"))
+    assert q.ltp == 26123.45
+    assert q.prev_close == pytest.approx(26073.45)  # v3 LTP's "cp"
+
+
 def test_quotes_match_by_instrument_token(feed) -> None:
     quotes = feed.get_quotes(["NSE_FO|51834", "NSE_FO|99999"])
     assert set(quotes) == {"NSE_FO|51834"} and quotes["NSE_FO|51834"].ltp == 101.5

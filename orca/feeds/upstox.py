@@ -175,11 +175,25 @@ class UpstoxProvider(MarketDataProvider):
         return out
 
     def get_spot(self, underlying: Underlying) -> float:
+        return self.get_spot_quote(underlying).ltp
+
+    def get_spot_quote(self, underlying: Underlying) -> Quote:
+        """v3 LTP carries `cp`, the previous session's close."""
         key = underlying.upstox_instrument_key
-        price = (self._ltp([key]).get(key) or {}).get("last_price")
+        payload = self._ltp([key]).get(key) or {}
+        price = payload.get("last_price")
         if not price:
             raise FeedError(f"no LTP returned for {key}")
-        return float(price)
+        try:
+            prev_close = float(payload.get("cp") or 0) or None
+        except (TypeError, ValueError):
+            prev_close = None
+        return Quote(
+            instrument_key=key,
+            ltp=float(price),
+            ts=datetime.now(UTC),
+            prev_close=prev_close,
+        )
 
     # -- expiries --------------------------------------------------------
     def get_expiries(self, underlying: Underlying) -> list[date]:
