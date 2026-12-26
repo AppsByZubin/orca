@@ -6,7 +6,8 @@ next morning (IST):
     Upstox  03:30     https://upstox.com/developer/api-documentation/authentication
     Kite    06:00     https://kite.trade/docs/connect/v3/user/#login-flow
 
-The operator pastes each day's token into the UI's Tokens page; it is stored
+The operator pastes each day's token into the UI's Tokens page, or a script
+sends it to POST /api/tokens/push; it is stored
 in the database, so the API and the worker container (which share it) both see
 it without a restart. A stored token is current until its cutoff, or until the
 broker rejects it. With nothing stored, the old UPSTOX_ACCESS_TOKEN /
@@ -219,6 +220,25 @@ def verify_saved(broker: Broker) -> dict:
     if verified is False:
         mark_rejected(broker, token)
     return {**status(broker), "verified": verified, "verify_detail": detail}
+
+
+def push_token(broker: Broker, token: str | None) -> dict:
+    """Store a pushed token and report whether the broker accepts it. With no
+    token sent, the one already held is checked instead. Never raises for a bad
+    token, so one broker's failure cannot hide the other's result."""
+    if token is None:
+        result, saved = verify_saved(broker), False
+    else:
+        try:
+            result, saved = save_token(broker, token), True
+        except ValueError as exc:  # rejected or empty; any earlier token is kept
+            return {"ok": False, "saved": False, "detail": str(exc), "expires_at": None}
+    return {
+        "ok": result["verified"] is True,
+        "saved": saved,
+        "detail": result["verify_detail"],
+        "expires_at": result["expires_at"],
+    }
 
 
 def recheck_saved(brokers: tuple[Broker, ...] = ("kite",)) -> None:

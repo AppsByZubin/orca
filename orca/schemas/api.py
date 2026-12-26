@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 
 # --- session ----------------------------------------------------------------
@@ -41,6 +41,26 @@ class BrokerTokenOut(BaseModel):
     needs_attention: bool  # missing, expired, or only an env token of unknown age
     verified: bool | None = None  # only on save/verify: did the broker accept it
     verify_detail: str | None = None
+
+
+class TokenPushIn(BaseModel):
+    """Today's access tokens. Send both, or just the one that changed."""
+
+    zerodha: str | None = Field(default=None, validation_alias=AliasChoices("zerodha", "kite"))
+    upstox: str | None = None
+
+
+class TokenPushResult(BaseModel):
+    ok: bool  # the broker confirmed that the token ORCA now holds works
+    saved: bool  # the pushed token was stored (false if rejected or not sent)
+    detail: str
+    expires_at: datetime | None = None
+
+
+class TokenPushOut(BaseModel):
+    ok: bool  # both brokers are fine
+    zerodha: TokenPushResult
+    upstox: TokenPushResult
 
 
 # --- market -----------------------------------------------------------------

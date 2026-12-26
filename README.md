@@ -367,6 +367,7 @@ GET  /api/trades/{id}/history           MTM time series
 GET  /api/portfolio                     aggregate open risk
 POST /api/portfolio/track               tracker tick for every open trade
 GET  /api/model  POST /api/model/train  model info / retrain
+POST /api/tokens/push                   push the daily Zerodha/Upstox tokens (X-API-Key, no login)
 GET  /api/events?start=&end=            stored market events (IST dates, filters)
 GET  /api/events/sources                each source's cadence and last pull
 POST /api/events/refresh?source=        pull now (all sources, or the ones named)
@@ -408,6 +409,27 @@ callbacks requires a bearer token. Get one with
 `ORCA_AUTH_PASSWORD` (defaults shown) — **change the password** anywhere beyond localhost.
 Tokens last `ORCA_AUTH_TOKEN_TTL_HOURS` (12) and are signed with `ORCA_AUTH_SECRET`, or with a
 key derived from the credentials when that is empty.
+
+**Pushing broker tokens from a script** — set `ORCA_TOKEN_PUSH_KEY` (`openssl rand -hex 32`),
+restart the API, and send the day's tokens with that key instead of a dashboard login:
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/api/tokens/push \
+  -H "X-API-Key: $ORCA_TOKEN_PUSH_KEY" -H "Content-Type: application/json" \
+  -d '{"zerodha": "<access_token>", "upstox": "<access_token>"}'
+```
+
+```json
+{"ok": true,
+ "zerodha": {"ok": true, "saved": true, "detail": "Zerodha Kite accepted the token for ...", "expires_at": "..."},
+ "upstox":  {"ok": true, "saved": true, "detail": "Upstox accepted the token", "expires_at": "..."}}
+```
+
+The top-level `ok` is true only when both brokers accepted their token. Check it rather than the
+HTTP status, which is 200 even if a token is bad. A rejected token is not saved. If a broker cannot
+be reached (or `KITE_API_KEY` is unset) the token is saved but reported `ok: false`. Send only one
+broker and the other's current token is checked. The key works for this route only; without it
+configured the route answers 503.
 
 ---
 

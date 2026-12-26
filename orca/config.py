@@ -68,6 +68,9 @@ class Settings(BaseSettings):
     auth_password: str = Field(default="passwordpassword", alias="ORCA_AUTH_PASSWORD")
     auth_secret: str = Field(default="", alias="ORCA_AUTH_SECRET")
     auth_token_ttl_hours: float = Field(default=12.0, alias="ORCA_AUTH_TOKEN_TTL_HOURS")
+    # Lets a script push the daily broker tokens (POST /api/tokens/push) without
+    # a dashboard login. Good for that one route only. Empty = route disabled.
+    token_push_key: str = Field(default="", alias="ORCA_TOKEN_PUSH_KEY")
 
     # --- scheduler ---
     scheduler_enabled: bool = Field(default=True, alias="ORCA_SCHEDULER_ENABLED")

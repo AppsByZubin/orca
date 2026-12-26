@@ -20,6 +20,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from orca.config import get_settings, get_universe
 from orca.db import session_scope
 from orca.logging_setup import get_logger
+from orca.market_hours import is_market_open
 from orca.services.market_data import MarketDataService
 from orca.services.scanner import Scanner
 from orca.services.tracker import Tracker
@@ -67,16 +68,6 @@ def _save_run(job_id: str, started: datetime, ok: bool, message: str | None) -> 
         log.exception("could not record run of job %s", job_id)
 
 
-def is_market_open(now: datetime | None = None) -> bool:
-    market = get_universe().market
-    now = (now or datetime.now(market.tz)).astimezone(market.tz)
-    if now.weekday() >= 5:
-        return False
-    if now.date().isoformat() in set(market.holidays):
-        return False
-    return market.open <= now.time() <= market.close
-
-
 def snapshot_job() -> str | bool:
     """Capture chains - this is how the ML training set gets built."""
     from orca.feeds import feed_is_fallback
@@ -93,7 +84,18 @@ def snapshot_job() -> str | bool:
 
 
 def tracker_job() -> str | bool:
-    """Mark open multi-leg positions and fire exit rules."""
+    """Mark open multi-leg positions and fire exit rules.
+
+    Market hours only, and never on the fallback mock: overnight there is
+    nothing to mark but the last close, and the mock's made-up prices once fired
+    a stop-loss (and "filled" the exit) at 03:30 when the Upstox token expired."""
+    from orca.feeds import feed_is_fallback
+
+    if not is_market_open():
+        return SKIPPED
+    if feed_is_fallback():
+        log.warning("tracker skipped: no current Upstox token, the mock feed is standing in")
+        return SKIPPED
     with session_scope() as session:
         results = Tracker().track_all(session)
     for r in results:

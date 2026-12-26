@@ -78,7 +78,7 @@ def test_target_hit_triggers_auto_exit(session, chain, nifty, feed) -> None:
         option.ltp = max(round(option.ltp * 0.05, 2), 0.05)
         option.bid, option.ask = max(option.ltp - 0.05, 0.05), option.ltp + 0.05
 
-    result = Tracker(trades=service).track(session, trade, chain)
+    result = Tracker(trades=service, market_open=lambda: True).track(session, trade, chain)
 
     assert any(a["code"] == "target" for a in result.alerts)
     assert trade.status == TradeStatus.CLOSED.value

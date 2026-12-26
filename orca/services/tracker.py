@@ -7,6 +7,10 @@ Every tick, for each open Trade:
   3. store a TradeSnapshot so the P&L curve and ML outcome labels exist,
   4. evaluate the exit rules and either alert or auto-exit.
 
+A tick is refused outright (nothing marked, no rules) when its prices cannot be
+trusted: the synthetic mock standing in for a real feed, or a spot print that
+jumped implausibly far from the last mark. Auto-exit waits for market hours.
+
 Risk is deliberately read at trade level, never leg level: a strangle whose
 call leg is losing 3x is fine if the put leg is paying for it.
 """
@@ -14,16 +18,19 @@ call leg is losing 3x is fine if the put leg is paying for it.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from orca import market_hours
 from orca.analytics.greeks import greeks as bs_greeks
 from orca.analytics.greeks import implied_vol, year_fraction
 from orca.config import get_universe
 from orca.domain import ChainSnapshot, LegStatus, OptionType, TradeEventKind, TradeStatus
+from orca.feeds import feed_is_fallback
 from orca.logging_setup import get_logger
 from orca.models import Trade, TradeLeg, TradeSnapshot
 from orca.services import accounts
@@ -35,6 +42,11 @@ log = get_logger(__name__)
 DELTA_BREACH_PER_LOT = 0.45  # |net delta| per lot that counts as directional
 EXPIRY_CLOSE_WARN_MIN = 45
 ALERT_REPEAT_MIN = 5  # a persisting alert is re-logged at most this often
+# Spot this far from a mark taken within SPOT_JUMP_WINDOW is a bad print, not a
+# move: an index does not travel 2% between 15-second ticks. Once the window has
+# passed since the last good mark, the new level is accepted.
+SPOT_JUMP_PCT = 0.02
+SPOT_JUMP_WINDOW = timedelta(minutes=10)
 
 
 @dataclass
@@ -55,10 +67,14 @@ class TrackResult:
 
 class Tracker:
     def __init__(
-        self, market: MarketDataService | None = None, trades: TradeService | None = None
+        self,
+        market: MarketDataService | None = None,
+        trades: TradeService | None = None,
+        market_open: Callable[[], bool] | None = None,
     ) -> None:
         self.market = market or MarketDataService()
         self.trades = trades or TradeService()
+        self.market_open = market_open or market_hours.is_market_open
 
     # -- entrypoints -----------------------------------------------------
     def open_trades(self, session: Session) -> list[Trade]:
@@ -112,6 +128,19 @@ class Tracker:
         result = TrackResult(trade_id=trade.id, status=trade.status)
         spot = chain.spot if chain else None
         result.spot = spot
+
+        refused = self._untrusted_prices(session, trade, spot)
+        if refused:
+            log.warning("trade %s not marked: %s", trade.id, refused)
+            result.alerts = [
+                {
+                    "level": "warn",
+                    "code": "not_marked",
+                    "message": f"not marked: {refused}",
+                    "ts": datetime.now(UTC).isoformat(),
+                }
+            ]
+            return result
 
         quotes: dict[str, float] = {}
         if chain is None:
@@ -177,6 +206,31 @@ class Tracker:
             accounts.update_mtm_range(session, trade.account_id)
         session.flush()
         return result
+
+    def _untrusted_prices(self, session: Session, trade: Trade, spot: float | None) -> str | None:
+        """Why this tick's prices must not be used, or None if they can be."""
+        if feed_is_fallback(self.market.feed):
+            return "prices are simulated (no current Upstox token)"
+        if not spot:
+            return None
+        last = session.scalars(
+            select(TradeSnapshot)
+            .where(TradeSnapshot.trade_id == trade.id, TradeSnapshot.spot.is_not(None))
+            .order_by(TradeSnapshot.ts.desc(), TradeSnapshot.id.desc())
+            .limit(1)
+        ).first()
+        if last is None or not last.spot or last.ts is None:
+            return None
+        last_ts = last.ts if last.ts.tzinfo else last.ts.replace(tzinfo=UTC)
+        if datetime.now(UTC) - last_ts > SPOT_JUMP_WINDOW:
+            return None
+        move = spot / last.spot - 1
+        if abs(move) > SPOT_JUMP_PCT:
+            return (
+                f"spot {spot:,.2f} is {move:+.1%} from the last mark {last.spot:,.2f} "
+                f"at {last_ts:%H:%M:%S} UTC - treating it as a bad print"
+            )
+        return None
 
     # -- marking ---------------------------------------------------------
     def mark_leg(
@@ -285,10 +339,15 @@ class Tracker:
             if 0 < minutes_left <= EXPIRY_CLOSE_WARN_MIN:
                 add("warn", "expiry_close", f"{minutes_left}m to close on expiry day")
 
+        exit_now = result.action == "exit" and trade.auto_exit
+        if exit_now and not self.market_open():
+            add("warn", "exit_deferred", "market closed - auto-exit waits for the open")
+            exit_now = False
+
         self._log_alerts(trade, alerts)
         result.alerts = alerts
 
-        if result.action == "exit" and trade.auto_exit:
+        if exit_now:
             reason = "target" if hit_target else "stop" if hit_stop else "trail"
             log.info("auto-exiting trade %s (%s)", trade.id, reason)
             self.trades.exit_trade(session, trade, reason=reason)

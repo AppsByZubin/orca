@@ -138,7 +138,10 @@ class MockProvider(MarketDataProvider):
 
     # -- quotes ----------------------------------------------------------
     def get_quotes(self, instrument_keys: list[str]) -> dict[str, Quote]:
-        """Re-price mock instrument keys (MOCK|SYM|YYMMDD|STRIKE|CE)."""
+        """Re-price mock instrument keys (MOCK|SYM|YYMMDD|STRIKE|CE).
+
+        Any other key (a real NSE_FO|... one) gets no quote at all: the mock
+        cannot price it, and a 0.0 LTP reads downstream as a price."""
         from orca.config import get_universe
 
         out: dict[str, Quote] = {}
@@ -146,7 +149,6 @@ class MockProvider(MarketDataProvider):
         for key in instrument_keys:
             parts = key.split("|")
             if len(parts) != 5 or parts[0] != "MOCK":
-                out[key] = Quote(instrument_key=key, ltp=0.0, ts=now)
                 continue
             _, symbol, exp, strike, opt = parts
             try:

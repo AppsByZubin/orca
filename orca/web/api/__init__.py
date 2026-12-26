@@ -1,7 +1,8 @@
 """API routers, mounted under /api by orca.web.app.
 
 Everything requires a dashboard login (orca.web.security.require_user) except
-/health (container probes, smoke tests), /session/login, and the broker OAuth
+/health (container probes, smoke tests), /session/login, /tokens/push (which
+checks its own API key), and the broker OAuth
 callbacks under /auth, which the broker's browser redirect hits without our
 token. auth.py guards its own login-URL routes.
 """
@@ -33,6 +34,7 @@ api_router.include_router(trades.router, dependencies=_protected)
 api_router.include_router(orders.router, dependencies=_protected)
 api_router.include_router(model.router, dependencies=_protected)
 api_router.include_router(tokens.router, dependencies=_protected)
+api_router.include_router(tokens.push_router)
 api_router.include_router(events.router, dependencies=_protected)
 api_router.include_router(auth.router)
 

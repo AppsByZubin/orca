@@ -53,6 +53,9 @@ def setup_logging(level: str = "INFO", style: str | None = None) -> None:
     root.handlers = [handler]
     logging.getLogger("apscheduler").setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    # httpcore logs every connect/TLS handshake at DEBUG: at ORCA_LOG_LEVEL=DEBUG
+    # that is several lines per 15-second tick, drowning everything else.
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     _CONFIGURED = True
 
 

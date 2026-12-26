@@ -2,6 +2,10 @@
 
 Nothing here touches a broker, so the full entry -> tracking -> exit loop can
 be exercised safely, including during market hours.
+
+An order with no price to fill at is rejected, as a broker would leave it
+unfilled: inventing a fill (it used to fill at the 0.05 floor) books a P&L that
+never existed.
 """
 
 from __future__ import annotations
@@ -31,11 +35,13 @@ class PaperGateway(OrderGateway):
 
     @property
     def feed(self):  # noqa: ANN201
-        if self._feed is None:
-            from orca.feeds import get_feed
+        if self._feed is not None:
+            return self._feed
+        # Not cached: get_feed() rebuilds when the Upstox token changes, and a
+        # gateway holding on to an old feed would price against a dead token.
+        from orca.feeds import get_feed
 
-            self._feed = get_feed()
-        return self._feed
+        return get_feed()
 
     def _reference_price(self, request: OrderRequest) -> float:
         if request.order_type == "LIMIT" and request.price:
@@ -48,6 +54,19 @@ class PaperGateway(OrderGateway):
 
     def place_order(self, request: OrderRequest) -> OrderResult:
         price = self._reference_price(request)
+        if price <= 0:
+            log.warning(
+                "paper %s %s x%d rejected: no price to fill at",
+                request.transaction_type,
+                request.tradingsymbol,
+                request.quantity,
+            )
+            return OrderResult(
+                ok=False,
+                status=OrderStatus.REJECTED,
+                message=f"rejected: no price for {request.tradingsymbol} to fill at",
+                raw={"tradingsymbol": request.tradingsymbol, "reference_price": price},
+            )
         # Buys fill a touch higher, sells a touch lower.
         drift = SLIPPAGE_PCT if request.transaction_type == "BUY" else -SLIPPAGE_PCT
         fill = round(max(price * (1 + drift), 0.05), 2)

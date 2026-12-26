@@ -154,3 +154,89 @@ def test_gateway_picks_up_saved_token(clean, monkeypatch) -> None:
         assert isinstance(get_gateway(), PaperGateway)
     finally:
         reset_gateway()
+
+
+# --- POST /api/tokens/push: API key instead of a dashboard login --------------
+PUSH_KEY = "push-key-for-tests"
+
+
+@pytest.fixture
+def pusher(clean, monkeypatch):
+    """No dashboard login - only the push key."""
+    from orca.web.app import create_app
+
+    monkeypatch.setattr(clean["settings"], "token_push_key", PUSH_KEY)
+    with TestClient(create_app(), headers={"X-API-Key": PUSH_KEY}) as c:
+        yield c
+
+
+def test_push_both_tokens(pusher, clean) -> None:
+    r = pusher.post("/api/tokens/push", json={"zerodha": "kite-tok-1111", "upstox": "up-tok-2222"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is True
+    for name in ("zerodha", "upstox"):
+        assert body[name]["ok"] and body[name]["saved"] and body[name]["expires_at"]
+    assert clean["calls"] == [("kite", "kite-tok-1111"), ("upstox", "up-tok-2222")]
+    assert svc.current_token("kite") == "kite-tok-1111"
+    assert svc.current_token("upstox") == "up-tok-2222"
+    assert "kite-tok" not in r.text and "up-tok" not in r.text
+
+
+def test_push_reports_each_broker(pusher, monkeypatch) -> None:
+    svc.save_token("upstox", "up-tok-good")
+
+    def probe(broker, token):
+        return (False, "rejected") if token == "up-tok-bad" else (True, "ok")
+
+    monkeypatch.setattr(svc, "probe", probe)
+    body = pusher.post(
+        "/api/tokens/push", json={"kite": "kite-tok-1111", "upstox": "up-tok-bad"}
+    ).json()
+    assert body["ok"] is False
+    assert body["zerodha"]["ok"] is True and body["zerodha"]["saved"] is True
+    assert body["upstox"]["ok"] is False and body["upstox"]["saved"] is False
+    assert svc.current_token("upstox") == "up-tok-good"  # the bad one replaced nothing
+
+
+def test_push_unconfirmed_is_not_ok(pusher, clean) -> None:
+    clean["result"]["value"] = (None, "could not reach broker")
+    body = pusher.post("/api/tokens/push", json={"zerodha": "k-1", "upstox": "u-1"}).json()
+    assert body["ok"] is False
+    assert body["upstox"]["saved"] is True and body["upstox"]["ok"] is False
+
+
+def test_push_one_checks_the_other(pusher) -> None:
+    body = pusher.post("/api/tokens/push", json={"zerodha": "kite-tok-1111"}).json()
+    assert body["ok"] is False and body["zerodha"]["ok"] is True
+    assert body["upstox"]["detail"] == "no usable token"
+
+    body = pusher.post("/api/tokens/push", json={"upstox": "up-tok-2222"}).json()
+    assert body["ok"] is True and body["zerodha"]["saved"] is False
+
+    assert pusher.post("/api/tokens/push", json={}).status_code == 400
+    blank = pusher.post("/api/tokens/push", json={"upstox": "  "}).json()
+    assert blank["ok"] is False and blank["upstox"]["detail"] == "token is empty"
+
+
+def test_push_needs_its_key(pusher, clean, monkeypatch) -> None:
+    payload = {"zerodha": "k-1", "upstox": "u-1"}
+    for key in ("wrong", ""):
+        r = pusher.post("/api/tokens/push", json=payload, headers={"X-API-Key": key})
+        assert r.status_code == 401
+    del pusher.headers["X-API-Key"]
+    assert pusher.post("/api/tokens/push", json=payload).status_code == 401
+    # Unconfigured means off - an empty key must not match an empty setting.
+    monkeypatch.setattr(clean["settings"], "token_push_key", "")
+    for key in (PUSH_KEY, ""):
+        r = pusher.post("/api/tokens/push", json=payload, headers={"X-API-Key": key})
+        assert r.status_code == 503
+    assert clean["calls"] == []
+
+
+def test_push_key_opens_nothing_else(pusher) -> None:
+    bearer = {"Authorization": f"Bearer {PUSH_KEY}"}
+    for headers in ({}, bearer):
+        assert pusher.get("/api/tokens", headers=headers).status_code == 401
+        assert pusher.delete("/api/tokens/kite", headers=headers).status_code == 401
+        assert pusher.get("/api/trades", headers=headers).status_code == 401

@@ -15,11 +15,12 @@ import json
 import time
 
 from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 
 from orca.config import Settings, get_settings
 
 _bearer = HTTPBearer(auto_error=False)
+_push_key = APIKeyHeader(name="X-API-Key", scheme_name="TokenPushKey", auto_error=False)
 
 
 def _b64(data: bytes) -> str:
@@ -89,3 +90,16 @@ def require_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return user
+
+
+def require_push_key(key: str | None = Depends(_push_key)) -> None:
+    """FastAPI dependency: the X-API-Key header must match ORCA_TOKEN_PUSH_KEY.
+    With no key configured the route is off, never open."""
+    expected = get_settings().token_push_key.strip()
+    if not expected:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "token push is disabled: ORCA_TOKEN_PUSH_KEY is not configured",
+        )
+    if not hmac.compare_digest((key or "").encode(), expected.encode()):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid or missing X-API-Key")
