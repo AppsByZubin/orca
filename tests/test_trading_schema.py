@@ -113,7 +113,7 @@ def test_auto_exit_records_the_exit_reason(session, service, entered, chain):
     entered.auto_exit = True
     entered.stop_loss_amount = 0.0001  # any loss at all - the entry slippage is one
     entered.target_amount = None
-    Tracker(trades=service).track(session, entered, chain)
+    Tracker(trades=service, market_open=lambda: True).track(session, entered, chain)
     assert entered.status == TradeStatus.CLOSED.value
     assert entered.exit_reason == ExitReason.STOP.value
     assert any(e.kind == "SL_HIT" for e in entered.events)
