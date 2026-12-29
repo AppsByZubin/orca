@@ -36,6 +36,7 @@ from orca.schemas import (
     structure_to_out,
     trade_to_out,
 )
+from orca.services.accounts import trading_date
 from orca.services.custom_trade import (
     CustomBuild,
     CustomLeg,
@@ -44,6 +45,7 @@ from orca.services.custom_trade import (
     build_custom,
 )
 from orca.services.risk import check_candidate
+from orca.services.settlement import settle_expired, settle_if_expired
 from orca.services.tracker import Tracker, portfolio_summary
 from orca.services.trade_service import (
     EntryBlocked,
@@ -269,6 +271,8 @@ def exit_trade(
     trade = get_trade(session, trade_id)
     if trade is None:
         raise HTTPException(404, f"trade {trade_id} not found")
+    if _settled_instead(session, trade):
+        return trade_to_out(trade)
     TradeService().exit_trade(session, trade, reason=reason)
     session.commit()
     return trade_to_out(trade)
@@ -285,6 +289,8 @@ def exit_leg(
     leg = next((lg for lg in trade.legs if lg.id == leg_id), None)
     if leg is None:
         raise HTTPException(404, f"leg {leg_id} not on trade {trade_id}")
+    if _settled_instead(session, trade):
+        return trade_to_out(trade)
     service = TradeService()
     service.exit_leg(session, leg, reason=reason)
     service.finish_if_flat(session, trade, reason=reason)
@@ -300,6 +306,8 @@ def exit_legs(
     trade = get_trade(session, trade_id)
     if trade is None:
         raise HTTPException(404, f"trade {trade_id} not found")
+    if _settled_instead(session, trade):
+        return trade_to_out(trade)
     open_ids = {leg.id for leg in trade.open_legs}
     unknown = sorted(set(request.leg_ids) - open_ids)
     if unknown:
@@ -410,9 +418,12 @@ def portfolio(session: Session = Depends(db_session)) -> dict:
 
 @router.post("/portfolio/track")
 def track_all(session: Session = Depends(db_session)) -> dict:
+    settlement = settle_expired(session)
     results = Tracker().track_all(session)
     session.commit()
     return {
+        "settled": settlement.settled,
+        "awaiting_settlement": settlement.waiting,
         "tracked": len(results),
         "actions": [
             {"trade_id": r.trade_id, "action": r.action, "mtm": r.mtm, "alerts": r.alerts}
@@ -421,6 +432,21 @@ def track_all(session: Session = Depends(db_session)) -> dict:
         ],
         "summary": portfolio_summary(session),
     }
+
+
+def _settled_instead(session: Session, trade: Trade) -> bool:
+    """An expired contract cannot be traded out of, only settled. True if it was
+    settled now; 409 if no settlement price is available yet."""
+    if not trade.is_open or trade.expiry >= trading_date():
+        return False
+    if not settle_if_expired(session, trade):
+        raise HTTPException(
+            409,
+            f"trade {trade.id} expired on {trade.expiry:%d %b %Y} and no settlement price is "
+            "available yet - add today's Upstox token and try again",
+        )
+    session.commit()
+    return True
 
 
 def _enter(session: Session, service: TradeService, trade) -> None:  # noqa: ANN001 - Trade

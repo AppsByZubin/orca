@@ -93,7 +93,9 @@ class Tracker:
         )
 
     def track_all(self, session: Session) -> list[TrackResult]:
-        trades = self.open_trades(session)
+        # Expired contracts have no price to mark: orca.services.settlement closes them.
+        today = accounts.trading_date()
+        trades = [t for t in self.open_trades(session) if t.expiry >= today]
         if not trades:
             return []
 
@@ -124,12 +126,18 @@ class Tracker:
     def track(
         self, session: Session, trade: Trade, chain: ChainSnapshot | None = None
     ) -> TrackResult:
-        chain = chain or self._load_chain(trade.underlying, trade.expiry)
         result = TrackResult(trade_id=trade.id, status=trade.status)
+        expired = trade.expiry < accounts.trading_date()
+        if not expired:
+            chain = chain or self._load_chain(trade.underlying, trade.expiry)
         spot = chain.spot if chain else None
         result.spot = spot
 
-        refused = self._untrusted_prices(session, trade, spot)
+        refused = (
+            f"expired on {trade.expiry:%d %b %Y}, awaiting settlement"
+            if expired
+            else self._untrusted_prices(session, trade, spot)
+        )
         if refused:
             log.warning("trade %s not marked: %s", trade.id, refused)
             result.alerts = [

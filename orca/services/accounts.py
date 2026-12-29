@@ -8,7 +8,7 @@ day's MTM range on every tracker pass - so the day-loss check is one row read.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import Session
@@ -23,6 +23,8 @@ OPEN_STATUSES = (TradeStatus.OPEN.value, TradeStatus.PENDING.value, TradeStatus.
 
 def trading_date(at: datetime | None = None) -> date:
     tz = get_universe().market.tz
+    if at is not None and at.tzinfo is None:
+        at = at.replace(tzinfo=UTC)  # SQLite hands UTC timestamps back naive
     return (at.astimezone(tz) if at else datetime.now(tz)).date()
 
 
@@ -82,18 +84,30 @@ def record_entry(session: Session, trade: Trade, charges: float) -> None:
         row.trades_opened += 1
 
 
-def record_leg_exit(session: Session, trade: Trade, realized: float, charges: float) -> None:
+def record_leg_exit(
+    session: Session, trade: Trade, realized: float, charges: float, day: date | None = None
+) -> None:
+    """Book a closed leg on `day` (default today). Booking a past day - an
+    expiry settled late - also moves the opening capital of the days after it."""
     if trade.account_id is None:
         return
-    row = ledger_for(session, trade.account_id)
+    row = ledger_for(session, trade.account_id, day)
     row.realized_pnl = round(row.realized_pnl + realized, 2)
     row.charges = round(row.charges + charges, 2)
+    later = session.scalars(
+        select(DailyLedger).where(
+            DailyLedger.account_id == trade.account_id,
+            DailyLedger.trading_date > row.trading_date,
+        )
+    )
+    for after in later:
+        after.opening_capital = round(after.opening_capital + realized - charges, 2)
 
 
-def record_close(session: Session, trade: Trade) -> None:
+def record_close(session: Session, trade: Trade, day: date | None = None) -> None:
     if trade.account_id is None:
         return
-    ledger_for(session, trade.account_id).trades_closed += 1
+    ledger_for(session, trade.account_id, day).trades_closed += 1
 
 
 def day_mtm(session: Session, account_id: int) -> float:

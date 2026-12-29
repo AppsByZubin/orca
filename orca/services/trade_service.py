@@ -278,7 +278,9 @@ class TradeService:
                 leg.status = LegStatus.OPEN.value
                 leg.entry_ts = datetime.now(UTC)
                 credit += -leg.sign * result.average_price * leg.quantity
-                charges += leg_charges(result.average_price, leg.quantity, Side(leg.side)).total
+                charges += leg_charges(
+                    result.average_price, leg.quantity, Side(leg.side), leg.exchange
+                ).total
             else:
                 leg.status = LegStatus.REJECTED.value
 
@@ -357,6 +359,7 @@ class TradeService:
                 leg.exit_price,
                 leg.quantity,
                 Side.BUY if leg.side == Side.SELL.value else Side.SELL,
+                leg.exchange,
             ).total
             if leg.trade is not None:
                 leg.trade.charges = round(leg.trade.charges + exit_charges, 2)
@@ -406,8 +409,13 @@ class TradeService:
         session.flush()
         return trade
 
-    def finish_if_flat(self, session: Session, trade: Trade, reason: str = "manual") -> bool:
-        """Close the trade once no leg is open. Returns True if it is (now) closed."""
+    @staticmethod
+    def finish_if_flat(
+        session: Session, trade: Trade, reason: str = "manual", at: datetime | None = None
+    ) -> bool:
+        """Close the trade once no leg is open. Returns True if it is (now) closed.
+
+        `at` back-dates the close (an expiry settled after the fact)."""
         trade.realized_pnl = round(sum(leg.realized_pnl for leg in trade.legs), 2)
         if trade.open_legs:
             return False
@@ -415,7 +423,7 @@ class TradeService:
             return True
         exit_reason = ExitReason.from_text(reason)
         trade.status = TradeStatus.CLOSED.value
-        trade.exit_ts = datetime.now(UTC)
+        trade.exit_ts = at or datetime.now(UTC)
         trade.exit_reason = exit_reason.value
         kind = TradeEventKind.KILLED if exit_reason is ExitReason.KILL else TradeEventKind.EXITED
         trade.log_event(
@@ -425,7 +433,7 @@ class TradeService:
             reason=reason,
             pnl=round(trade.total_pnl, 2),
         )
-        accounts.record_close(session, trade)
+        accounts.record_close(session, trade, accounts.trading_date(at) if at else None)
         session.flush()
         return True
 

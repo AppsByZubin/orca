@@ -188,3 +188,40 @@ def test_snapshot_job_never_stores_fallback_mock(upstox_without_token, monkeypat
 
     monkeypatch.setattr(scheduler.MarketDataService, "capture_all", boom)
     assert scheduler.snapshot_job() is scheduler.SKIPPED
+
+
+def test_pnl_report(client, anon) -> None:
+    assert anon.get("/api/reports/pnl").status_code == 401
+    body = client.get("/api/reports/pnl").json()
+    assert body["summary"]["trades"] == len(body["trades"])
+    bad = client.get("/api/reports/pnl", params={"start": "2026-12-02", "end": "2026-12-01"})
+    assert bad.status_code == 400
+
+
+def test_exit_of_expired_trade_settles_or_refuses(client, monkeypatch) -> None:
+    from datetime import date, timedelta
+
+    from orca.db import session_scope
+    from orca.models import Trade, TradeLeg
+    from orca.services import settlement
+
+    with session_scope() as session:
+        trade = Trade(
+            underlying="SENSEX", expiry=date.today() - timedelta(days=4), status="OPEN", lot_size=20
+        )
+        trade.legs.append(
+            TradeLeg(strike=80000, option_type="PE", side="SELL", quantity=20, status="OPEN",
+                     entry_price=50.0)
+        )  # fmt: skip
+        session.add(trade)
+        session.flush()
+        trade_id = trade.id
+
+    monkeypatch.setattr(settlement, "settlement_price", lambda *_a, **_k: None)
+    refused = client.post(f"/api/trades/{trade_id}/exit")
+    assert refused.status_code == 409
+    assert "expired" in refused.json()["detail"]
+
+    monkeypatch.setattr(settlement, "settlement_price", lambda *_a, **_k: (81000.0, "test"))
+    done = client.post(f"/api/trades/{trade_id}/exit").json()
+    assert (done["status"], done["realized_pnl"]) == ("CLOSED", 1000.0)

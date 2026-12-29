@@ -107,11 +107,13 @@ orca/
 │   ├── scanner.py       candidates -> features -> score -> ranked signals
 │   ├── trade_service.py build / enter / exit trades and legs
 │   ├── tracker.py       multi-leg marking, greeks, exit rules, portfolio summary
+│   ├── settlement.py    close expired trades at the settlement price
+│   ├── reports.py       P&L report over closed trades
 │   ├── risk.py          pre-trade guardrails (lots, open trades, day loss)
 │   └── events.py        daily event pull: due sources, upsert, stale cleanup, queries
 ├── events/              market event sources (Fed, RBI, ECB, BoJ, OPEC+, BLS, MoSPI,
 │                        ForexFactory, exchange holidays, Budget) -> EventRecord
-├── jobs/scheduler.py    APScheduler: snapshot, tracker, scan, events, daily rollup
+├── jobs/scheduler.py    APScheduler: snapshot, tracker, settle, scan, events, daily rollup
 ├── web/
 │   ├── app.py           FastAPI factory (JSON API under /api, no bundled UI)
 │   └── api/             health, market, signals, trades, model, auth routers
@@ -156,6 +158,14 @@ tick marks each open leg off the live chain, then aggregates at the **trade** le
 Legs can be exited individually (`POST /api/trades/{id}/legs/{leg_id}/exit`), which is how a
 strangle gets reduced to a single short leg mid-session. Every tick writes a `trade_snapshots` row,
 so the P&L curve and the ML outcome labels both come from the same source.
+
+### Expiry settlement
+
+Trades still open at expiry are closed by the `settle` job (every 15 min, from 15:45 IST on expiry
+day): each open leg exits at its intrinsic value against the index close, with exit reason `EXPIRY`,
+booked to the ledger of the expiry date. No order is sent. The close comes from the live feed, else
+from a chain snapshot taken in the last 15 minutes of that session; with neither (for example no
+Upstox token), the trade stays open and is retried.
 
 ### The ML layer
 
@@ -366,6 +376,7 @@ POST /api/trades/{id}/exit-legs         exit the selected open legs (sold legs f
 GET  /api/trades/{id}/history           MTM time series
 GET  /api/portfolio                     aggregate open risk
 POST /api/portfolio/track               tracker tick for every open trade
+GET  /api/reports/pnl?start=&end=       P&L report: totals, daily, breakdowns, trades (IST exit dates)
 GET  /api/model  POST /api/model/train  model info / retrain
 POST /api/tokens/push                   push the daily Zerodha/Upstox tokens (X-API-Key, no login)
 GET  /api/events?start=&end=            stored market events (IST dates, filters)

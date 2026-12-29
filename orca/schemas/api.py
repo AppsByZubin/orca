@@ -563,3 +563,95 @@ class EventSourceOut(BaseModel):
     fetched: int = 0  # records in the last good pull
     upcoming: int = 0  # stored events from today on
     next_due_at: datetime | None = None  # None = every run (config) or never pulled
+
+
+# --- P&L report ---------------------------------------------------------------
+class PnlGroupOut(BaseModel):
+    key: str
+    trades: int
+    wins: int
+    gross: float
+    charges: float
+    net: float
+
+
+class PnlDayOut(BaseModel):
+    date: str  # IST exit date, YYYY-MM-DD
+    trades: int
+    wins: int
+    gross: float
+    charges: float
+    net: float
+    cumulative: float  # net, running from the start of the period
+
+
+class PnlSummaryOut(BaseModel):
+    trades: int
+    wins: int  # by net P&L
+    losses: int
+    gross: float
+    charges: float
+    net: float
+    win_rate: float | None = None
+    avg_win: float | None = None
+    avg_loss: float | None = None
+    expectancy: float | None = None  # average net P&L per trade
+    profit_factor: float | None = None  # None without a losing trade
+    best: float | None = None
+    worst: float | None = None
+    max_drawdown: float  # positive, on the net P&L of closed trades
+
+
+class PnlOpenOut(BaseModel):
+    trades: int
+    booked: float
+    unrealized: float
+    charges: float
+
+
+class PnlLegOut(BaseModel):
+    id: int
+    label: str
+    tradingsymbol: str
+    side: str
+    quantity: int
+    entry_price: float | None = None
+    exit_price: float | None = None
+    exit_ts: datetime | None = None
+    pnl: float  # before charges
+
+
+class PnlTradeOut(BaseModel):
+    id: int
+    account: str | None = None
+    underlying: str
+    expiry: date
+    strategy_id: str
+    template: str
+    lots: int
+    entry_ts: datetime | None = None
+    exit_ts: datetime | None = None
+    entry_spot: float | None = None
+    exit_spot: float | None = None
+    exit_reason: str | None = None
+    entry_credit: float
+    gross: float
+    charges: float
+    net: float
+    legs: list[PnlLegOut] = Field(default_factory=list)
+
+
+class PnlReportOut(BaseModel):
+    """Trades closed in the period, by IST exit date. `open` is the current
+    state of trades still open, which no other figure here includes."""
+
+    start: date | None = None
+    end: date | None = None
+    accounts: list[str]
+    summary: PnlSummaryOut
+    daily: list[PnlDayOut]
+    by_underlying: list[PnlGroupOut]
+    by_strategy: list[PnlGroupOut]
+    by_exit_reason: list[PnlGroupOut]
+    open: PnlOpenOut
+    trades: list[PnlTradeOut]

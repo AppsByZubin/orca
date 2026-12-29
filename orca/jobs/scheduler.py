@@ -29,6 +29,7 @@ log = get_logger(__name__)
 
 SKIPPED = False  # a job's return value meaning "nothing to do, don't record"
 JOB_RUN_RETENTION_DAYS = 14
+SETTLE_INTERVAL_SEC = 900
 
 
 def recorded(job_id: str, fn: Callable[[], object]) -> Callable[[], None]:
@@ -107,6 +108,23 @@ def tracker_job() -> str | bool:
     return f"{len(results)} trade(s) marked" + (f"; {', '.join(actions)}" if actions else "")
 
 
+def settle_job() -> str | bool:
+    """Close trades whose contracts have expired, at the settlement price.
+
+    Not market-hours gated: it runs after the close on expiry day, and catches
+    up on any expiry missed while the worker was down or had no token."""
+    from orca.services.settlement import settle_expired
+
+    with session_scope() as session:
+        result = settle_expired(session)
+    if not result.settled and not result.waiting:
+        return SKIPPED
+    message = f"{len(result.settled)} trade(s) settled"
+    if result.waiting:
+        message += f"; waiting for a settlement price: {result.waiting}"
+    return message
+
+
 def scan_job() -> str | bool:
     """Refresh the ranked candidate list."""
     from orca.feeds import feed_is_fallback
@@ -177,6 +195,14 @@ def build_scheduler() -> BackgroundScheduler:
         seconds=settings.tracker_interval_sec,
         id="tracker",
         name="track open trades",
+    )
+    scheduler.add_job(
+        recorded("settle", settle_job),
+        "interval",
+        seconds=SETTLE_INTERVAL_SEC,
+        id="settle",
+        name="settle expired trades",
+        next_run_time=datetime.now(get_universe().market.tz) + timedelta(seconds=15),
     )
     scheduler.add_job(
         recorded("scan", scan_job),

@@ -173,9 +173,12 @@ def snapshot() -> None:
 @app.command()
 def track() -> None:
     """Mark every open trade once and apply the exit rules."""
+    from orca.services.settlement import settle_expired
     from orca.services.tracker import Tracker, portfolio_summary
 
     with session_scope() as session:
+        for trade_id in settle_expired(session).settled:
+            typer.echo(f"trade {trade_id}: settled at expiry")
         results = Tracker().track_all(session)
         for r in results:
             typer.echo(
