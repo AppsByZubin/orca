@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, model_validator
 
 
 # --- session ----------------------------------------------------------------
@@ -206,6 +206,47 @@ class TradeLegOut(BaseModel):
     tradingsymbol: str = ""
 
 
+class ExitConditionIn(BaseModel):
+    """Square off when a level is reached. ASSET_LTP watches the underlying's
+    LTP (`above` and/or `below`); PNL watches rupee P&L (`target_amount` and/or
+    `stop_loss_amount`, both positive). No leg_ids means every leg."""
+
+    kind: Literal["ASSET_LTP", "PNL"]
+    above: float | None = Field(None, gt=0)
+    below: float | None = Field(None, gt=0)
+    target_amount: float | None = Field(None, gt=0)
+    stop_loss_amount: float | None = Field(None, gt=0)
+    leg_ids: list[int] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _levels_match_kind(self) -> ExitConditionIn:
+        ltp = [v for v in (self.above, self.below) if v is not None]
+        pnl = [v for v in (self.target_amount, self.stop_loss_amount) if v is not None]
+        if self.kind == "ASSET_LTP":
+            if not ltp or pnl:
+                raise ValueError("an ASSET_LTP condition takes above and/or below, nothing else")
+            if len(ltp) == 2 and self.above <= self.below:
+                raise ValueError("above must be higher than below")
+        elif not pnl or ltp:
+            raise ValueError(
+                "a PNL condition takes target_amount and/or stop_loss_amount, nothing else"
+            )
+        return self
+
+
+class ExitConditionOut(BaseModel):
+    id: int
+    kind: str  # ASSET_LTP | PNL
+    above: float | None = None
+    below: float | None = None
+    target_amount: float | None = None
+    stop_loss_amount: float | None = None
+    leg_ids: list[int] = Field(default_factory=list)  # empty = every leg
+    status: str  # ACTIVE | TRIGGERED | LAPSED (its legs closed some other way)
+    triggered_at: datetime | None = None
+    trigger_note: str | None = None
+
+
 class TradeOut(BaseModel):
     id: int
     underlying: str
@@ -236,6 +277,7 @@ class TradeOut(BaseModel):
     alerts: list[dict] = Field(default_factory=list)
     meta: dict = Field(default_factory=dict)
     legs: list[TradeLegOut] = Field(default_factory=list)
+    exit_conditions: list[ExitConditionOut] = Field(default_factory=list)
 
 
 class ExitLegsRequest(BaseModel):

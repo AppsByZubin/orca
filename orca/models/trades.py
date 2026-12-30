@@ -25,7 +25,16 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from orca.domain import ExitReason, LegStatus, OrderPurpose, Side, TradeEventKind, TradeStatus
+from orca.domain import (
+    ExitConditionKind,
+    ExitReason,
+    LegStatus,
+    OrderPurpose,
+    OrderStatus,
+    Side,
+    TradeEventKind,
+    TradeStatus,
+)
 from orca.models.base import Base, Money, Price, TimestampMixin, check_in, utcnow
 
 ALERT_HISTORY = 25  # how many recent events Trade.alerts exposes
@@ -90,6 +99,12 @@ class Trade(Base, TimestampMixin):
         cascade="all, delete-orphan",
         lazy="selectin",
         order_by="TradeEvent.id",
+    )
+    exit_conditions: Mapped[list[ExitCondition]] = relationship(
+        back_populates="trade",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+        order_by="ExitCondition.id",
     )
 
     __table_args__ = (
@@ -192,8 +207,65 @@ class TradeLeg(Base, TimestampMixin):
             self.unrealized_pnl = (price - self.entry_price) * self.sign * self.quantity
         return self.unrealized_pnl
 
+    @property
+    def exit_pending(self) -> bool:
+        """An exit order is with the broker but not confirmed filled: sending
+        another could close the leg twice."""
+        return any(
+            o.purpose == OrderPurpose.EXIT.value and o.status == OrderStatus.PENDING.value
+            for o in self.orders
+        )
+
     def label(self) -> str:
         return f"{self.side} {int(self.strike)}{self.option_type}"
+
+
+class ExitCondition(Base, TimestampMixin):
+    """A standing instruction to square off a trade, or some of its legs, once
+    the underlying or the P&L reaches a level. A trade can hold several; each
+    fires once, on its own (see orca.services.exit_conditions)."""
+
+    __tablename__ = "exit_conditions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    trade_id: Mapped[int] = mapped_column(ForeignKey("trades.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(12))
+
+    # ASSET_LTP: either level, or both for "leaves this range"
+    above: Mapped[float | None] = mapped_column(Price, nullable=True)
+    below: Mapped[float | None] = mapped_column(Price, nullable=True)
+    # PNL: rupees, both positive (as on Trade)
+    target_amount: Mapped[float | None] = mapped_column(Money, nullable=True)
+    stop_loss_amount: Mapped[float | None] = mapped_column(Money, nullable=True)
+
+    leg_ids: Mapped[list[int]] = mapped_column(JSON, default=list)  # empty = every leg
+
+    triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    trigger_reason: Mapped[str | None] = mapped_column(String(8), nullable=True)  # ExitReason
+    trigger_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    trade: Mapped[Trade] = relationship(back_populates="exit_conditions")
+
+    __table_args__ = (
+        check_in("kind", [k.value for k in ExitConditionKind], "ck_exit_conditions_kind"),
+    )
+
+    @property
+    def legs(self) -> list[TradeLeg]:
+        """The legs this condition squares off, whatever their status."""
+        return [leg for leg in self.trade.legs if not self.leg_ids or leg.id in self.leg_ids]
+
+    @property
+    def open_legs(self) -> list[TradeLeg]:
+        return [leg for leg in self.legs if leg.status == LegStatus.OPEN.value]
+
+    @property
+    def status(self) -> str:
+        """ACTIVE (watching), TRIGGERED, or LAPSED (its legs closed some other way)."""
+        if self.triggered_at is not None:
+            return "TRIGGERED"
+        live = {LegStatus.PENDING.value, LegStatus.OPEN.value}
+        return "ACTIVE" if any(leg.status in live for leg in self.legs) else "LAPSED"
 
 
 class BrokerOrder(Base, TimestampMixin):

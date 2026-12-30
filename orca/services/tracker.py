@@ -5,7 +5,8 @@ Every tick, for each open Trade:
   1. mark every open leg off the live chain (or a direct quote),
   2. aggregate P&L and greeks at the *structure* level,
   3. store a TradeSnapshot so the P&L curve and ML outcome labels exist,
-  4. evaluate the exit rules and either alert or auto-exit.
+  4. evaluate the exit rules and either alert or auto-exit,
+  5. fire any conditional exit whose level was reached.
 
 A tick is refused outright (nothing marked, no rules) when its prices cannot be
 trusted: the synthetic mock standing in for a real feed, or a spot print that
@@ -33,7 +34,7 @@ from orca.domain import ChainSnapshot, LegStatus, OptionType, TradeEventKind, Tr
 from orca.feeds import feed_is_fallback
 from orca.logging_setup import get_logger
 from orca.models import Trade, TradeLeg, TradeSnapshot
-from orca.services import accounts
+from orca.services import accounts, exit_conditions
 from orca.services.market_data import MarketDataService
 from orca.services.trade_service import TradeService
 
@@ -348,9 +349,14 @@ class Tracker:
                 add("warn", "expiry_close", f"{minutes_left}m to close on expiry day")
 
         exit_now = result.action == "exit" and trade.auto_exit
-        if exit_now and not self.market_open():
+        # Conditional exits are explicit instructions: they do not need auto_exit.
+        due = exit_conditions.due(trade, result.spot, total, set(result.leg_marks))
+        for hit in due:
+            add(hit.level, hit.code, hit.message)
+            result.action = "exit"
+        if (exit_now or due) and not self.market_open():
             add("warn", "exit_deferred", "market closed - auto-exit waits for the open")
-            exit_now = False
+            exit_now, due = False, []
 
         self._log_alerts(trade, alerts)
         result.alerts = alerts
@@ -359,6 +365,10 @@ class Tracker:
             reason = "target" if hit_target else "stop" if hit_stop else "trail"
             log.info("auto-exiting trade %s (%s)", trade.id, reason)
             self.trades.exit_trade(session, trade, reason=reason)
+            result.status = trade.status
+        elif due:
+            for hit in due:
+                exit_conditions.fire(session, self.trades, trade, hit)
             result.status = trade.status
 
     @staticmethod

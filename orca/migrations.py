@@ -9,12 +9,13 @@ Steps:
   1. option_quotes with per-row contract strings  ->  instruments + instrument_id
   2. trade book: accounts on trades, instrument_id on legs, order ids/tag/trigger
      on broker_orders, trades.alerts JSON -> trade_events
-  3. every index the models declare (unique keys included) that is missing
+  3. trades.exit_reason CHECK that predates a newer ExitReason  ->  current list
+  4. every index the models declare (unique keys included) that is missing
 
-Not upgraded in place: column types (FLOAT -> NUMERIC) and CHECK constraints on
-tables that already exist. SQLite stores both the same way and cannot add a
-CHECK to an existing table; a fresh database (or Postgres) gets them from the
-models.
+Not upgraded in place: column types (FLOAT -> NUMERIC), and CHECK constraints
+missing from tables that already exist. SQLite stores both the same way and
+cannot add a CHECK to an existing table; a fresh database (or Postgres) gets
+them from the models.
 """
 
 from __future__ import annotations
@@ -45,6 +46,10 @@ def upgrade(engine: Engine) -> None:
         _backup_sqlite(engine, "pre-trading")
         with engine.begin() as conn:
             _migrate_trading(conn)
+    if _exit_reasons_outdated(engine):
+        _backup_sqlite(engine, "pre-exit-reasons")
+        with engine.begin() as conn:
+            _widen_exit_reasons(conn)
     _ensure_model_indexes(engine)
 
 
@@ -287,7 +292,68 @@ def _parse_ts(value) -> datetime | None:  # noqa: ANN001
     return None
 
 
-# -- 3. indexes ---------------------------------------------------------------
+# -- 3. trades.exit_reason vocabulary -------------------------------------------
+EXIT_REASON_CHECK = "ck_trades_exit_reason"
+
+
+def _exit_reason_check(conn_or_engine) -> str | None:  # noqa: ANN001
+    """The CHECK's condition as this database has it; None if it has none."""
+    insp = inspect(conn_or_engine)
+    if not insp.has_table("trades"):
+        return None
+    checks = insp.get_check_constraints("trades")
+    return next((c["sqltext"] for c in checks if c["name"] == EXIT_REASON_CHECK), None)
+
+
+def _exit_reasons_outdated(engine: Engine) -> bool:
+    from orca.domain import ExitReason
+
+    current = _exit_reason_check(engine)
+    return current is not None and any(f"'{r.value}'" not in current for r in ExitReason)
+
+
+def _widen_exit_reasons(conn: Connection) -> None:
+    """Allow every current ExitReason. Otherwise closing a trade with a newer
+    one fails after its exit orders have already gone out."""
+    from orca.models import Trade
+
+    wanted = next(
+        str(c.sqltext) for c in Trade.__table__.constraints if c.name == EXIT_REASON_CHECK
+    )
+    if conn.dialect.name != "sqlite":
+        conn.execute(text(f"ALTER TABLE trades DROP CONSTRAINT {EXIT_REASON_CHECK}"))
+        conn.execute(
+            text(f"ALTER TABLE trades ADD CONSTRAINT {EXIT_REASON_CHECK} CHECK ({wanted})")
+        )
+        return
+
+    # SQLite cannot alter a CHECK. For a change that touches no stored row its
+    # docs give this instead of copying the table: edit the schema text, then
+    # bump schema_version so other connections re-read it.
+    # https://www.sqlite.org/lang_altertable.html#otheralter
+    current = _exit_reason_check(conn)
+    ddl = conn.execute(
+        text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'trades'")
+    ).scalar_one()
+    if not current or ddl.count(current) != 1:
+        raise RuntimeError(f"cannot upgrade {EXIT_REASON_CHECK}: unexpected trades schema")
+    version = conn.execute(text("PRAGMA schema_version")).scalar_one()
+    conn.execute(text("PRAGMA writable_schema = ON"))
+    try:
+        conn.execute(
+            text("UPDATE sqlite_master SET sql = :ddl WHERE type = 'table' AND name = 'trades'"),
+            {"ddl": ddl.replace(current, wanted)},
+        )
+        conn.execute(text(f"PRAGMA schema_version = {version + 1}"))
+    finally:
+        conn.execute(text("PRAGMA writable_schema = OFF"))
+    problems = conn.execute(text("PRAGMA integrity_check")).scalars().all()
+    if problems != ["ok"]:
+        raise RuntimeError(f"trades schema upgrade failed its integrity check: {problems}")
+    log.info("trades.exit_reason now allows: %s", wanted)
+
+
+# -- 4. indexes ---------------------------------------------------------------
 def _ensure_model_indexes(engine: Engine) -> None:
     """Create any index a model declares that an older table lacks."""
     from orca.models.base import Base

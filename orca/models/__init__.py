@@ -9,6 +9,7 @@ from orca.models.signals import Signal
 from orca.models.tokens import BrokerToken
 from orca.models.trades import (
     BrokerOrder,
+    ExitCondition,
     OrderFill,
     Trade,
     TradeEvent,
@@ -24,6 +25,7 @@ __all__ = [
     "ChainSnapshot",
     "DailyLedger",
     "EventSourceStatus",
+    "ExitCondition",
     "Instrument",
     "JobRun",
     "MarketEvent",

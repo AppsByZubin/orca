@@ -17,6 +17,8 @@ from orca.schemas.api import (
     CustomPreviewOut,
     CustomStructureOut,
     CustomTradeRequest,
+    ExitConditionIn,
+    ExitConditionOut,
     ExitLegsRequest,
     HealthOut,
     LegOut,
@@ -52,6 +54,8 @@ __all__ = [
     "CustomPreviewOut",
     "CustomStructureOut",
     "CustomTradeRequest",
+    "ExitConditionIn",
+    "ExitConditionOut",
     "ExitLegsRequest",
     "HealthOut",
     "LegOut",
@@ -234,6 +238,21 @@ def trade_to_out(trade: Trade) -> TradeOut:
                 tradingsymbol=leg.tradingsymbol,
             )
             for leg in sorted(trade.legs, key=lambda lg: (lg.option_type, lg.strike))
+        ],
+        exit_conditions=[
+            ExitConditionOut(
+                id=c.id,
+                kind=c.kind,
+                above=c.above,
+                below=c.below,
+                target_amount=c.target_amount,
+                stop_loss_amount=c.stop_loss_amount,
+                leg_ids=list(c.leg_ids or []),
+                status=c.status,
+                triggered_at=c.triggered_at,
+                trigger_note=c.trigger_note,
+            )
+            for c in trade.exit_conditions
         ],
     )
 

@@ -16,7 +16,7 @@ from orca.db import db_session
 from orca.domain import LegStatus, OptionType, Side, TradeStatus
 from orca.feeds import FeedError, feed_is_fallback
 from orca.jobs.scheduler import is_market_open
-from orca.models import Signal, Trade, TradeSnapshot
+from orca.models import ExitCondition, Signal, Trade, TradeSnapshot
 from orca.schemas import (
     CustomAdjustOut,
     CustomAdjustRequest,
@@ -24,6 +24,7 @@ from orca.schemas import (
     CustomLegsRequest,
     CustomPreviewOut,
     CustomTradeRequest,
+    ExitConditionIn,
     ExitLegsRequest,
     ManualTradeRequest,
     PayoffOut,
@@ -36,6 +37,7 @@ from orca.schemas import (
     structure_to_out,
     trade_to_out,
 )
+from orca.services import exit_conditions
 from orca.services.accounts import trading_date
 from orca.services.custom_trade import (
     CustomBuild,
@@ -317,6 +319,36 @@ def exit_legs(
     return trade_to_out(trade)
 
 
+@router.post("/trades/{trade_id}/exit-conditions", response_model=TradeOut)
+def add_exit_condition(
+    trade_id: int, request: ExitConditionIn, session: Session = Depends(db_session)
+) -> TradeOut:
+    """Square off the trade, or chosen legs of it, once the underlying's LTP or
+    the P&L reaches a level. Add as many as needed. The tracker acts on them in
+    market hours, whether or not the trade has auto_exit."""
+    return _save_condition(session, trade_id, request)
+
+
+@router.put("/trades/{trade_id}/exit-conditions/{condition_id}", response_model=TradeOut)
+def replace_exit_condition(
+    trade_id: int,
+    condition_id: int,
+    request: ExitConditionIn,
+    session: Session = Depends(db_session),
+) -> TradeOut:
+    return _save_condition(session, trade_id, request, condition_id)
+
+
+@router.delete("/trades/{trade_id}/exit-conditions/{condition_id}", response_model=TradeOut)
+def delete_exit_condition(
+    trade_id: int, condition_id: int, session: Session = Depends(db_session)
+) -> TradeOut:
+    trade, condition = _condition(session, trade_id, condition_id)
+    trade.exit_conditions.remove(condition)
+    session.commit()
+    return trade_to_out(trade)
+
+
 @router.get("/trades/{trade_id}/position", response_model=PositionOut)
 def position(trade_id: int, session: Session = Depends(db_session)) -> PositionOut:
     """The trade marked at live LTPs: booked / unbooked P&L, max profit / loss,
@@ -432,6 +464,33 @@ def track_all(session: Session = Depends(db_session)) -> dict:
         ],
         "summary": portfolio_summary(session),
     }
+
+
+def _condition(session: Session, trade_id: int, condition_id: int) -> tuple[Trade, ExitCondition]:
+    trade = get_trade(session, trade_id)
+    if trade is None:
+        raise HTTPException(404, f"trade {trade_id} not found")
+    condition = next((c for c in trade.exit_conditions if c.id == condition_id), None)
+    if condition is None:
+        raise HTTPException(404, f"exit condition {condition_id} not on trade {trade_id}")
+    return trade, condition
+
+
+def _save_condition(
+    session: Session, trade_id: int, request: ExitConditionIn, condition_id: int | None = None
+) -> TradeOut:
+    if condition_id is None:
+        trade, condition = get_trade(session, trade_id), None
+        if trade is None:
+            raise HTTPException(404, f"trade {trade_id} not found")
+    else:
+        trade, condition = _condition(session, trade_id, condition_id)
+    try:
+        exit_conditions.save(trade, request.model_dump(), condition)
+    except exit_conditions.ConditionError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    session.commit()
+    return trade_to_out(trade)
 
 
 def _settled_instead(session: Session, trade: Trade) -> bool:

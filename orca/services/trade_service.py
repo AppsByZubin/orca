@@ -417,6 +417,8 @@ class TradeService:
 
         `at` back-dates the close (an expiry settled after the fact)."""
         trade.realized_pnl = round(sum(leg.realized_pnl for leg in trade.legs), 2)
+        # Without this a leg just closed would be counted twice, booked and marked.
+        trade.unrealized_pnl = round(sum(leg.unrealized_pnl for leg in trade.open_legs), 2)
         if trade.open_legs:
             return False
         if trade.status == TradeStatus.CLOSED.value:

@@ -59,6 +59,7 @@ class ExitReason(StrEnum):
     MANUAL = "MANUAL"
     KILL = "KILL"
     EXPIRY = "EXPIRY"
+    SPOT = "SPOT"  # a conditional exit on the underlying's LTP
 
     @classmethod
     def from_text(cls, reason: str | None) -> ExitReason:
@@ -71,6 +72,13 @@ class ExitReason(StrEnum):
             return cls(text)
         except ValueError:
             return cls.MANUAL
+
+
+class ExitConditionKind(StrEnum):
+    """What a conditional exit watches."""
+
+    ASSET_LTP = "ASSET_LTP"  # the underlying trading at/above or at/below a level
+    PNL = "PNL"  # a target profit and/or stop loss, in rupees
 
 
 class TradeEventKind(StrEnum):

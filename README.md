@@ -79,6 +79,7 @@ orca/
 ├── models/              tables: instruments, chain_snapshots, option_quotes, underlying_daily,
 │                                signals, accounts, daily_ledger, trades, trade_legs,
 │                                broker_orders, order_fills, trade_snapshots, trade_events,
+│                                exit_conditions,
 │                                runtime_controls, job_runs, broker_tokens, market_events
 ├── feeds/               MARKET DATA IN
 │   ├── base.py          MarketDataProvider interface
@@ -107,6 +108,7 @@ orca/
 │   ├── scanner.py       candidates -> features -> score -> ranked signals
 │   ├── trade_service.py build / enter / exit trades and legs
 │   ├── tracker.py       multi-leg marking, greeks, exit rules, portfolio summary
+│   ├── exit_conditions.py  conditional exits: asset LTP / P&L levels, per trade or per leg
 │   ├── settlement.py    close expired trades at the settlement price
 │   ├── reports.py       P&L report over closed trades
 │   ├── risk.py          pre-trade guardrails (lots, open trades, day loss)
@@ -154,10 +156,30 @@ tick marks each open leg off the live chain, then aggregates at the **trade** le
 - greeks: net delta / gamma / theta / vega, quantity- and direction-weighted
 - rules: target hit, stop hit, breakeven trail, delta breach, spot outside breakevens, expiry-day clock
 - actions: `hold` / `adjust` / `exit` — and auto-exit if the trade has `auto_exit` set
+- conditional exits: see below
 
 Legs can be exited individually (`POST /api/trades/{id}/legs/{leg_id}/exit`), which is how a
 strangle gets reduced to a single short leg mid-session. Every tick writes a `trade_snapshots` row,
 so the P&L curve and the ML outcome labels both come from the same source.
+
+### Conditional exits
+
+A trade can carry any number of standing square-off conditions (`exit_conditions`), of two kinds:
+
+| Kind | Fires when | Levels |
+| --- | --- | --- |
+| `ASSET_LTP` | the underlying's LTP is at/above or at/below a level | `above` and/or `below` |
+| `PNL` | P&L reaches a target profit or a stop loss (₹) | `target_amount` and/or `stop_loss_amount` |
+
+Each covers every leg, or only the legs in `leg_ids` — so an iron condor can drop its call side above
+one level and its put side below another. P&L is the trade's, after charges; with `leg_ids` it is the
+P&L of those legs, before charges.
+
+The tracker checks them on every tick (`ORCA_TRACKER_INTERVAL_SEC`), so a level touched only between
+two ticks is missed. They act in market hours, on trusted prices only, and **whether or not the trade
+has `auto_exit`** (that flag governs the trade's own stop / target / trail). Each fires once, sold legs
+first; a leg that fails to close is retried on later ticks, unless its exit order is still pending at
+the broker. An asset-LTP exit that closes the trade is reported with exit reason `SPOT`.
 
 ### Expiry settlement
 
@@ -373,6 +395,7 @@ POST /api/trades/{id}/legs/{leg}/exit   close one leg
 GET  /api/trades/{id}/payoff            expiry payoff curve + breakevens (open legs + booked once partly exited)
 GET  /api/trades/{id}/position          legs marked at live LTP: booked / unbooked, max P&L, greeks, decay (read-only)
 POST /api/trades/{id}/exit-legs         exit the selected open legs (sold legs first)
+POST /api/trades/{id}/exit-conditions   add a conditional exit (PUT / DELETE .../{condition} to change or remove)
 GET  /api/trades/{id}/history           MTM time series
 GET  /api/portfolio                     aggregate open risk
 POST /api/portfolio/track               tracker tick for every open trade
